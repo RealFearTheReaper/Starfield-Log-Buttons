@@ -1,9 +1,10 @@
 {
     "name": "starfield-log-buttons",
     "displayName": "Starfield Log Buttons",
-    "version": "1.2.0",
+    "version": "1.3.0",
     "publisher": "fearthereaper",
-    "description": "Portable Papyrus log filters for Starfield with auto-scrolling status-bar buttons, Live/Pause controls, and timestamp navigation.",
+    "author": "FearTheReaper",
+    "description": "Portable Papyrus log filters for Starfield with stack-aware status-bar buttons, clickable timestamps, regex/exclude rules, and Live/Pause autoscroll.",
     "license": "MIT",
     "repository": {
         "type": "git",
@@ -14,6 +15,7 @@
         "url": "https://github.com/RealFearTheReaper/Starfield-Log-Buttons/issues"
     },
     "categories": [
+        "Debuggers",
         "Other"
     ],
     "keywords": [
@@ -30,20 +32,56 @@
     },
     "scripts": {
         "test": "node --test test/*.test.js",
-        "package": "npx @vscode/vsce package --no-dependencies"
+        "package": "npx --yes @vscode/vsce package --no-dependencies"
     },
     "activationEvents": [
         "onStartupFinished"
     ],
     "main": "./extension.js",
     "contributes": {
+        "languages": [
+            {
+                "id": "starfield-papyrus-log",
+                "aliases": [
+                    "Starfield Papyrus Log"
+                ],
+                "extensions": [
+                    ".papyrus.log"
+                ],
+                "filenamePatterns": [
+                    "Papyrus.0.log",
+                    "Papyrus.1.log",
+                    "Papyrus.2.log",
+                    "Papyrus.3.log",
+                    "Papyrus - *.log"
+                ]
+            }
+        ],
+        "grammars": [
+            {
+                "language": "starfield-papyrus-log",
+                "scopeName": "source.starfield-papyrus-log",
+                "path": "./syntaxes/starfield-papyrus-log.tmLanguage.json"
+            }
+        ],
         "configuration": {
             "title": "Starfield Log Buttons",
             "properties": {
                 "starfieldLogButtons.logDirectory": {
                     "type": "string",
                     "default": "",
-                    "description": "Folder containing Papyrus.0.log. Leave blank to use the standard Starfield Documents folder."
+                    "description": "Folder containing Papyrus.0.log. Leave blank to auto-detect Windows Documents, OneDrive, or Linux Steam/Proton compatdata."
+                },
+                "starfieldLogButtons.maxDisplayedEntries": {
+                    "type": "integer",
+                    "default": 5000,
+                    "minimum": 0,
+                    "description": "Maximum matched log entries kept in each open filter tab (0 = unlimited)."
+                },
+                "starfieldLogButtons.showStatusBarButtons": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Show Starfield Log Buttons controls and filter buttons in the VS Code status bar."
                 },
                 "starfieldLogButtons.customFilters": {
                     "type": "array",
@@ -51,12 +89,29 @@
                     "default": [],
                     "items": {
                         "type": "object",
-                        "required": ["id", "name", "criteria"],
+                        "required": [
+                            "id",
+                            "name",
+                            "criteria"
+                        ],
                         "properties": {
-                            "id": { "type": "string" },
-                            "name": { "type": "string" },
-                            "criteria": { "type": "string" },
-                            "color": { "type": "string" }
+                            "id": {
+                                "type": "string"
+                            },
+                            "name": {
+                                "type": "string"
+                            },
+                            "criteria": {
+                                "type": "string",
+                                "description": "Case-insensitive literal text or /pattern/flags regular expression."
+                            },
+                            "exclude": {
+                                "type": "string",
+                                "description": "Optional literal text or /pattern/flags regular expression to exclude noisy entries."
+                            },
+                            "color": {
+                                "type": "string"
+                            }
                         }
                     }
                 }
@@ -69,7 +124,22 @@
             },
             {
                 "command": "starfieldLogButtons.toggleLivePause",
-                "title": "Starfield: Toggle Live/Pause Autoscroll"
+                "title": "Starfield: Toggle Live/Pause Autoscroll",
+                "icon": "$(play)"
+            },
+            {
+                "command": "starfieldLogButtons.clearActiveView",
+                "title": "Starfield: Clear Filtered Log View",
+                "icon": "$(clear-all)"
+            },
+            {
+                "command": "starfieldLogButtons.openFullLog",
+                "title": "Starfield: Open Full Papyrus.0.log",
+                "icon": "$(go-to-file)"
+            },
+            {
+                "command": "starfieldLogButtons.toggleStatusBar",
+                "title": "Starfield: Toggle Log Buttons in Status Bar"
             },
             {
                 "command": "starfieldLogButtons.error",
@@ -87,6 +157,25 @@
                 "command": "starfieldLogButtons.jumpToLog",
                 "title": "Starfield: Jump to Timestamp in Papyrus.0.log"
             }
-        ]
+        ],
+        "menus": {
+            "editor/title": [
+                {
+                    "command": "starfieldLogButtons.toggleLivePause",
+                    "when": "resourceScheme == starfield-log",
+                    "group": "navigation@1"
+                },
+                {
+                    "command": "starfieldLogButtons.clearActiveView",
+                    "when": "resourceScheme == starfield-log",
+                    "group": "navigation@2"
+                },
+                {
+                    "command": "starfieldLogButtons.openFullLog",
+                    "when": "resourceScheme == starfield-log",
+                    "group": "navigation@3"
+                }
+            ]
+        }
     }
 }
