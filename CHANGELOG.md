@@ -5,6 +5,26 @@ All notable changes to the "Starfield Log Buttons" extension will be documented 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.4.0] - 2026-12-17
+
+### Added
+- Dedicated **Starfield Logs** Activity Bar sidebar (`starfieldLogButtons.filtersView`) listing Built-in and Custom filters with live counts, rich tooltips, inline Pin/Edit/Delete actions, Move Up/Move Down reordering, and view toolbar controls.
+- Persistent background match counting (`FilterCountTracker`) and `formatCompactCount` helper so status-bar and sidebar counts stay live even when filtered tabs are closed.
+- Optional `pinned` flag on `starfieldLogButtons.customFilters` (default `true`) to declutter the status bar while keeping unpinned filters in the sidebar and **Manage Filters**.
+- **Starfield: Filter Log by Selection** editor context menu action to create and open a custom filter directly from highlighted log text.
+- Multi-term plain matching (`DSQT, DSQ` or `DSQT|DSQ`) in `compileMatcher` alongside literal substring and `/pattern/flags` regex modes.
+- **Starfield: Reload All Filtered Views** and **Starfield: Close All Filtered Tabs** commands, plus a 1-click **Restore Buttons** notification when hiding status-bar buttons.
+
+### Changed
+- Replaced the modal **Manage Filters** menu with an interactive `createQuickPick` list featuring inline Edit, Pin/Unpin, and Delete buttons plus a single-field editor with named color swatches.
+- Removed redundant `$(filter)` prefixes on individual status-bar filter buttons and switched counts to compact format (`4.9k`).
+- Pre-filled `Criteria` with the entered filter name and auto-opened the filtered tab when adding a custom filter.
+
+### Fixed
+- Automatically closed orphaned `starfield-log:` tabs when custom filters are deleted via the sidebar, **Manage Filters**, or `settings.json`.
+- Fixed the `editor/title` Live/Pause button icon to swap dynamically between `$(debug-pause)` and `$(play)` via `starfieldLogButtons.isLive`.
+- Fixed the `README.md` preview image markup so VS Code's Extension tab scales it proportionally without vertical stretching.
+
 ## [v1.3.0] - 2026-12-17
 
 ### Added

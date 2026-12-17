@@ -6,9 +6,11 @@ const {
     extractTimestamp,
     expandPath,
     resolveDefaultLogDirectory,
+    formatCompactCount,
     IncrementalLogReader,
     PapyrusEntryGrouper,
     FilteredLogSession,
+    FilterCountTracker,
     evaluateScrollPause
 } = require("./lib/logTailer");
 
@@ -30,27 +32,57 @@ const ignoreCloseForUris = new Set();
 let editorScrollState = new WeakMap();
 
 let sharedPollTimer = null;
-let sharedReader = new IncrementalLogReader();
-let sharedGrouper = new PapyrusEntryGrouper();
-let sharedLogPath = "";
+let initialPollTimer = null;
+const sharedReader = new IncrementalLogReader();
+const sharedGrouper = new PapyrusEntryGrouper();
+const sharedCountTracker = new FilterCountTracker({
+    reader: sharedReader,
+    grouper: sharedGrouper
+});
 
-const DEFAULT_FILTER_COLORS = ["#ff5555", "#ffd93d"];
-const CUSTOM_FILTER_PALETTE = [
-    "#50fa7b",
-    "#8be9fd",
-    "#bd93f9",
-    "#ff79c6",
-    "#59c2ff",
-    "#ff9e64",
-    "#4ee5c2",
-    "#b3e635",
-    "#bb9af7",
-    "#7dcfff",
-    "#e1acff",
-    "#ff8a65",
-    "#2ac3de",
-    "#7aa2f7"
+const BUILTIN_FILTERS = [
+    {
+        key: "builtin:error",
+        id: "error",
+        label: "Error",
+        criteria: "error:",
+        exclude: "",
+        command: "starfieldLogButtons.error",
+        color: "#ff5555",
+        priority: 990,
+        isBuiltin: true
+    },
+    {
+        key: "builtin:warning",
+        id: "warning",
+        label: "Warning",
+        criteria: "warning",
+        exclude: "",
+        command: "starfieldLogButtons.warning",
+        color: "#ffd93d",
+        priority: 980,
+        isBuiltin: true
+    }
 ];
+
+const DEFAULT_FILTER_COLORS = BUILTIN_FILTERS.map(f => f.color);
+const CUSTOM_FILTER_COLOR_CHOICES = [
+    { label: "Mint Green", value: "#50fa7b" },
+    { label: "Cyan", value: "#8be9fd" },
+    { label: "Lavender", value: "#bd93f9" },
+    { label: "Pink", value: "#ff79c6" },
+    { label: "Sky Blue", value: "#59c2ff" },
+    { label: "Tangerine", value: "#ff9e64" },
+    { label: "Teal", value: "#4ee5c2" },
+    { label: "Lime", value: "#b3e635" },
+    { label: "Violet", value: "#bb9af7" },
+    { label: "Ice Blue", value: "#7dcfff" },
+    { label: "Orchid", value: "#e1acff" },
+    { label: "Coral", value: "#ff8a65" },
+    { label: "Aqua", value: "#2ac3de" },
+    { label: "Periwinkle", value: "#7aa2f7" }
+];
+const CUSTOM_FILTER_PALETTE = CUSTOM_FILTER_COLOR_CHOICES.map(c => c.value);
 
 function assignUniqueColor(existingFilters) {
     const usedColors = new Set([
@@ -67,6 +99,30 @@ function assignUniqueColor(existingFilters) {
     return `hsl(${Math.round(hue)}, 80%, 65%)`;
 }
 
+function getCustomFilterColor(filter, index) {
+    return (filter && filter.color) || CUSTOM_FILTER_PALETTE[index % CUSTOM_FILTER_PALETTE.length];
+}
+
+function formatColorDisplay(color) {
+    const trimmed = typeof color === "string" ? color.trim() : "";
+    if (!trimmed) {
+        return "Auto";
+    }
+    const match = CUSTOM_FILTER_COLOR_CHOICES.find(
+        c => c.value.toLowerCase() === trimmed.toLowerCase()
+    );
+    return match ? `${match.label} (${match.value})` : trimmed;
+}
+
+function formatInlineCode(text) {
+    const value = String(text);
+    const matches = value.match(/`+/g);
+    const maxRun = matches ? Math.max(...matches.map(m => m.length)) : 0;
+    const fence = "`".repeat(maxRun + 1);
+    const pad = value.startsWith("`") || value.endsWith("`") ? " " : "";
+    return `${fence}${pad}${value}${pad}${fence}`;
+}
+
 function sanitizeTabLabel(label) {
     const cleaned = String(label || "Filter")
         .replace(/[\\/:*?"<>|\x00-\x1f]/g, "-")
@@ -75,11 +131,15 @@ function sanitizeTabLabel(label) {
     return cleaned || "Filter";
 }
 
+function filterQueryForKey(key) {
+    return `filter=${encodeURIComponent(key.replace(":", "-"))}`;
+}
+
 function buildFilterUri(key, label) {
     return vscode.Uri.from({
         scheme: "starfield-log",
         path: `/Papyrus - ${sanitizeTabLabel(label)}.log`,
-        query: `filter=${encodeURIComponent(key.replace(":", "-"))}`
+        query: filterQueryForKey(key)
     });
 }
 
@@ -102,6 +162,20 @@ function shouldShowStatusBarButtons() {
 
 function getCustomFilters() {
     return getConfiguration().get("customFilters", []);
+}
+
+function getAllFilterDefinitions() {
+    const builtinDefs = BUILTIN_FILTERS.map(f => ({
+        key: f.key,
+        criteria: f.criteria,
+        exclude: f.exclude
+    }));
+    const customDefs = getCustomFilters().map(f => ({
+        key: `custom:${f.id}`,
+        criteria: f.criteria || "",
+        exclude: f.exclude || ""
+    }));
+    return [...builtinDefs, ...customDefs];
 }
 
 function getLogDirectory() {
@@ -360,6 +434,10 @@ function revealLiveLog(uri) {
     }
 }
 
+function syncLiveContextKey() {
+    void vscode.commands.executeCommand("setContext", "starfieldLogButtons.isLive", isAutoscrollEnabled);
+}
+
 function updateLivePauseButton() {
     if (!livePauseStatusBarItem) {
         return;
@@ -385,7 +463,8 @@ function scrollToBottomAllVisibleViews() {
 }
 
 function setAutoscrollEnabled(enabled) {
-    isAutoscrollEnabled = enabled;
+    isAutoscrollEnabled = Boolean(enabled);
+    syncLiveContextKey();
     updateLivePauseButton();
     if (isAutoscrollEnabled) {
         scrollToBottomAllVisibleViews();
@@ -561,6 +640,180 @@ async function jumpToLog(arg) {
     }
 }
 
+function buildFilterTooltip(info, resolvedLogPath) {
+    const session = sessionsByKey.get(info.key);
+    const bgCount = sharedCountTracker.getCount(info.key);
+    const md = new vscode.MarkdownString(undefined, true);
+    md.isTrusted = false;
+    md.appendMarkdown(`**${info.label}**\n\n`);
+    md.appendMarkdown(`- **Criteria:** ${formatInlineCode(info.criteria || "(all)")}\n`);
+    if (info.exclude) {
+        md.appendMarkdown(`- **Exclude:** ${formatInlineCode(info.exclude)}\n`);
+    }
+    if (info.color !== undefined) {
+        md.appendMarkdown(`- **Color:** ${formatColorDisplay(info.color)}\n`);
+    }
+    if (!info.isBuiltin) {
+        const pinText = info.pinned !== false ? "Pinned" : "Hidden (Sidebar only)";
+        md.appendMarkdown(`- **Status Bar:** ${pinText}\n`);
+    }
+    md.appendMarkdown(`- **Log:** ${formatInlineCode(resolvedLogPath)}\n`);
+    if (sharedCountTracker.logExists) {
+        md.appendMarkdown(`- **Matches:** ${bgCount.toLocaleString("en-US")} matched\n`);
+    } else {
+        md.appendMarkdown("- **Matches:** Standby (waiting for log)\n");
+    }
+    if (session) {
+        if (session.isStandby) {
+            md.appendMarkdown("- **Tab Status:** Open (standby)");
+        } else if (session.model.totalMatchedCount === 0 && bgCount > 0) {
+            md.appendMarkdown("- **Tab Status:** Open (cleared — use Reload to restore)");
+        } else {
+            md.appendMarkdown(
+                `- **Tab Status:** Open (${session.model.totalMatchedCount.toLocaleString("en-US")} shown)`
+            );
+        }
+    } else {
+        md.appendMarkdown("- **Tab Status:** Closed (click to open)");
+    }
+    return md;
+}
+
+class FiltersTreeDataProvider {
+    constructor() {
+        this._onDidChangeTreeData = new vscode.EventEmitter();
+        this.onDidChangeTreeData = this._onDidChangeTreeData.event;
+    }
+
+    refresh() {
+        this._onDidChangeTreeData.fire(undefined);
+    }
+
+    getTreeItem(element) {
+        if (!element) {
+            return null;
+        }
+        if (element.kind === "section") {
+            const item = new vscode.TreeItem(
+                element.label,
+                vscode.TreeItemCollapsibleState.Expanded
+            );
+            item.id = `section:${element.id}`;
+            item.contextValue = "filterSection";
+            return item;
+        }
+        if (element.kind === "emptyCustom") {
+            const item = new vscode.TreeItem(
+                "No custom filters yet",
+                vscode.TreeItemCollapsibleState.None
+            );
+            item.id = "emptyCustom";
+            item.description = "Click to add";
+            item.tooltip = "Add a custom Starfield Papyrus log filter";
+            item.iconPath = new vscode.ThemeIcon("add");
+            item.contextValue = "emptyCustomPlaceholder";
+            item.command = {
+                command: "starfieldLogButtons.addFilter",
+                title: "Add Custom Log Filter"
+            };
+            return item;
+        }
+
+        const resolvedLogPath = path.join(getLogDirectory(), LOG_FILE);
+        if (element.kind === "builtin") {
+            const btn = element.filter;
+            const countText = sharedCountTracker.logExists
+                ? sharedCountTracker.getCount(btn.key).toLocaleString("en-US")
+                : "Standby";
+            const item = new vscode.TreeItem(btn.label, vscode.TreeItemCollapsibleState.None);
+            item.id = btn.key;
+            item.description = countText;
+            item.iconPath = new vscode.ThemeIcon(
+                btn.id === "error" ? "error" : "warning",
+                new vscode.ThemeColor(btn.id === "error" ? "charts.red" : "charts.yellow")
+            );
+            item.contextValue = "builtinFilter";
+            item.tooltip = buildFilterTooltip(
+                {
+                    key: btn.key,
+                    label: btn.label,
+                    criteria: btn.criteria,
+                    exclude: btn.exclude,
+                    color: btn.color,
+                    isBuiltin: true
+                },
+                resolvedLogPath
+            );
+            item.command = {
+                command: btn.command,
+                title: `Open ${btn.label} Filtered Log`
+            };
+            return item;
+        }
+
+        const filter = element.filter;
+        const key = `custom:${filter.id}`;
+        const label = filter.name || "Filter";
+        const isPinned = filter.pinned !== false;
+        const countText = sharedCountTracker.logExists
+            ? sharedCountTracker.getCount(key).toLocaleString("en-US")
+            : "Standby";
+        const item = new vscode.TreeItem(label, vscode.TreeItemCollapsibleState.None);
+        item.id = key;
+        item.description = isPinned ? countText : `${countText} · unpinned`;
+        item.iconPath = new vscode.ThemeIcon(isPinned ? "filter" : "eye-closed");
+        item.contextValue = isPinned ? "customFilterPinned" : "customFilterUnpinned";
+        item.tooltip = buildFilterTooltip(
+            {
+                key,
+                label,
+                criteria: filter.criteria || "",
+                exclude: filter.exclude || "",
+                color: getCustomFilterColor(filter, element.index),
+                pinned: isPinned,
+                isBuiltin: false
+            },
+            resolvedLogPath
+        );
+        item.command = {
+            command: commandIdForFilter(filter.id),
+            title: `Open ${label} Filtered Log`
+        };
+        return item;
+    }
+
+    getChildren(element) {
+        if (!element) {
+            return [
+                { kind: "section", id: "builtin", label: "Built-in Filters" },
+                { kind: "section", id: "custom", label: "Custom Filters" }
+            ];
+        }
+        if (element.kind === "section" && element.id === "builtin") {
+            return BUILTIN_FILTERS.map(filter => ({ kind: "builtin", filter }));
+        }
+        if (element.kind === "section" && element.id === "custom") {
+            const filters = getCustomFilters();
+            if (filters.length === 0) {
+                return [{ kind: "emptyCustom" }];
+            }
+            return filters.map((filter, index) => ({ kind: "custom", filter, index }));
+        }
+        return [];
+    }
+
+    dispose() {
+        this._onDidChangeTreeData.dispose();
+    }
+}
+
+const filtersTreeProvider = new FiltersTreeDataProvider();
+
+function refreshAllUiIndicators() {
+    updateFilterStatusBarItems();
+    filtersTreeProvider.refresh();
+}
+
 function flushDirtySessions() {
     let anyUpdated = false;
     for (const session of sessionsByKey.values()) {
@@ -576,42 +829,29 @@ function flushDirtySessions() {
         }
     }
     if (anyUpdated) {
-        updateFilterStatusBarItems();
+        refreshAllUiIndicators();
     }
+    return anyUpdated;
 }
 
 function pollSharedLog() {
-    if (sessionsByKey.size === 0) {
-        stopSharedPoller();
-        return;
-    }
-
     const logDirectory = getLogDirectory();
     const logPath = path.join(logDirectory, LOG_FILE);
-    let pathChanged = false;
-    if (sharedLogPath !== logPath) {
-        sharedLogPath = logPath;
-        sharedReader.reset();
-        sharedGrouper.reset();
-        pathChanged = true;
-        for (const session of sessionsByKey.values()) {
-            session.model.reset();
-            session.isStandby = false;
-        }
-    }
-
     const activeModels = Array.from(sessionsByKey.values(), s => s.model);
+
     let result;
     try {
-        result = sharedReader.pollStream(logPath, {
+        result = sharedCountTracker.poll(logPath, activeModels, {
+            onPathChange: () => {
+                for (const session of sessionsByKey.values()) {
+                    session.model.reset();
+                    session.isStandby = false;
+                }
+            },
             onReset: () => {
-                sharedGrouper.reset();
                 for (const session of sessionsByKey.values()) {
                     session.model.reset();
                 }
-            },
-            onLine: record => {
-                sharedGrouper.ingestLine(record, activeModels);
             }
         });
     } catch (_) {
@@ -620,16 +860,18 @@ function pollSharedLog() {
 
     if (!result.exists) {
         for (const session of sessionsByKey.values()) {
-            if (!session.isStandby || result.isReset || pathChanged) {
+            if (!session.isStandby || result.isReset || result.pathChanged) {
                 session.isStandby = true;
                 session.model.setStandby(getStandbyLines(logDirectory));
             }
         }
-        flushDirtySessions();
+        const anyUpdated = flushDirtySessions();
+        if (result.countsChanged && !anyUpdated) {
+            refreshAllUiIndicators();
+        }
         return;
     }
 
-    sharedGrouper.flushPending(activeModels);
     for (const session of sessionsByKey.values()) {
         if (session.isStandby) {
             session.isStandby = false;
@@ -637,23 +879,28 @@ function pollSharedLog() {
         }
     }
 
-    flushDirtySessions();
+    const anyUpdated = flushDirtySessions();
+    if (result.countsChanged && !anyUpdated) {
+        refreshAllUiIndicators();
+    }
 }
 
 function startSharedPoller() {
-    if (!sharedPollTimer && sessionsByKey.size > 0) {
+    if (!sharedPollTimer) {
         sharedPollTimer = setInterval(pollSharedLog, POLL_INTERVAL_MS);
     }
 }
 
 function stopSharedPoller() {
+    if (initialPollTimer) {
+        clearTimeout(initialPollTimer);
+        initialPollTimer = null;
+    }
     if (sharedPollTimer) {
         clearInterval(sharedPollTimer);
         sharedPollTimer = null;
     }
-    sharedReader.reset();
-    sharedGrouper.reset();
-    sharedLogPath = "";
+    sharedCountTracker.reset();
 }
 
 async function showSessionDocument(session) {
@@ -709,7 +956,7 @@ async function openFilterSession({ key, label, criteria, exclude = "" }) {
         isStandby: false
     };
 
-    if (sessionsByKey.size > 0 && sharedLogPath === logPath) {
+    if (sharedCountTracker.logPath === logPath && sharedCountTracker.logExists) {
         pollSharedLog();
         const initialReader = new IncrementalLogReader();
         const initialGrouper = new PapyrusEntryGrouper();
@@ -730,48 +977,29 @@ async function openFilterSession({ key, label, criteria, exclude = "" }) {
             model.setStandby(getStandbyLines(logDirectory));
             showMissingDirectoryPrompt(logDirectory);
         }
+        sessionsByKey.set(key, session);
+        sessionsByUri.set(uri.toString(), session);
     } else {
-        sharedLogPath = logPath;
-        sharedReader.reset();
-        sharedGrouper.reset();
-        let initialResult;
-        try {
-            initialResult = sharedReader.pollStream(logPath, {
-                onLine: record => sharedGrouper.ingestLine(record, [model])
-            });
-        } catch (_) {
-            initialResult = { exists: false, isReset: false, lineCount: 0 };
-        }
-        if (initialResult.exists) {
-            sharedGrouper.flushPending([model]);
-        } else {
+        sessionsByKey.set(key, session);
+        sessionsByUri.set(uri.toString(), session);
+        pollSharedLog();
+        if (!sharedCountTracker.logExists) {
             session.isStandby = true;
             model.setStandby(getStandbyLines(logDirectory));
             showMissingDirectoryPrompt(logDirectory);
         }
     }
 
-    sessionsByKey.set(key, session);
-    sessionsByUri.set(uri.toString(), session);
     liveLogProvider.update(uri, model.render());
-    updateFilterStatusBarItems();
-
-    if (sessionsByKey.size === 1) {
-        startSharedPoller();
-    }
+    refreshAllUiIndicators();
+    startSharedPoller();
 
     await showSessionDocument(session);
 }
 
-function reloadAllOpenViews() {
-    if (sessionsByKey.size === 0) {
-        return;
-    }
-    const logDirectory = getLogDirectory();
-    const logPath = path.join(logDirectory, LOG_FILE);
-    sharedLogPath = logPath;
-    sharedReader.reset();
-    sharedGrouper.reset();
+function reloadAllViews() {
+    sharedCountTracker.reset();
+    sharedCountTracker.setFilters(getAllFilterDefinitions());
 
     const maxEntries = getMaxDisplayedEntries();
     for (const session of sessionsByKey.values()) {
@@ -781,31 +1009,84 @@ function reloadAllOpenViews() {
     }
 
     pollSharedLog();
-    updateFilterStatusBarItems();
+    refreshAllUiIndicators();
 }
 
-function syncCustomSessionsWithConfig() {
-    const filtersByKey = new Map(
-        getCustomFilters().map(f => [`custom:${f.id}`, f])
+function isStarfieldLogTab(tab) {
+    return Boolean(tab && tab.input && tab.input.uri && tab.input.uri.scheme === "starfield-log");
+}
+
+async function closeTabsMatching(predicate) {
+    const tabGroupsApi = vscode.window.tabGroups;
+    if (
+        !tabGroupsApi ||
+        !Array.isArray(tabGroupsApi.all) ||
+        typeof tabGroupsApi.close !== "function"
+    ) {
+        return;
+    }
+    const matchingTabs = [];
+    for (const group of tabGroupsApi.all) {
+        for (const tab of group.tabs || []) {
+            if (predicate(tab)) {
+                matchingTabs.push(tab);
+            }
+        }
+    }
+    if (matchingTabs.length > 0) {
+        try {
+            await tabGroupsApi.close(matchingTabs, true);
+        } catch (_) {}
+    }
+}
+
+async function disposeSessionAndCloseTabs(key) {
+    const session = sessionsByKey.get(key);
+    const expectedQuery = filterQueryForKey(key);
+    const targetUriStr = session ? session.uri.toString() : "";
+    if (session) {
+        sessionsByKey.delete(key);
+        sessionsByUri.delete(targetUriStr);
+        liveLogProvider.delete(session.uri);
+    }
+    await closeTabsMatching(
+        tab =>
+            isStarfieldLogTab(tab) &&
+            (tab.input.uri.toString() === targetUriStr || tab.input.uri.query === expectedQuery)
+    );
+}
+
+async function closeAllFilteredTabs() {
+    sessionsByKey.clear();
+    sessionsByUri.clear();
+    liveLogProvider.clear();
+    await closeTabsMatching(isStarfieldLogTab);
+    refreshAllUiIndicators();
+}
+
+async function syncCustomSessionsWithConfig() {
+    const customFilters = getCustomFilters();
+    const filtersByKey = new Map(customFilters.map(f => [`custom:${f.id}`, f]));
+    const validCustomQueries = new Set(
+        customFilters.map(f => filterQueryForKey(`custom:${f.id}`))
     );
 
+    const removedKeys = [];
     let needsReload = false;
+
     for (const session of sessionsByKey.values()) {
         if (!session.key.startsWith("custom:")) {
             continue;
         }
         const updated = filtersByKey.get(session.key);
         if (!updated) {
+            removedKeys.push(session.key);
             continue;
         }
         const nextCriteria = updated.criteria || "";
         const nextExclude = updated.exclude || "";
         const nextLabel = updated.name || "Filter";
-        if (
-            session.criteria !== nextCriteria ||
-            session.exclude !== nextExclude ||
-            session.label !== nextLabel
-        ) {
+        if (session.criteria !== nextCriteria || session.exclude !== nextExclude) {
             session.criteria = nextCriteria;
             session.exclude = nextExclude;
             session.label = nextLabel;
@@ -817,11 +1098,30 @@ function syncCustomSessionsWithConfig() {
                 maxDisplayedEntries: getMaxDisplayedEntries()
             });
             needsReload = true;
+        } else if (session.label !== nextLabel) {
+            session.label = nextLabel;
+            session.model.label = nextLabel;
         }
     }
 
+    for (const removedKey of removedKeys) {
+        await disposeSessionAndCloseTabs(removedKey);
+    }
+
+    await closeTabsMatching(tab => {
+        if (!isStarfieldLogTab(tab)) {
+            return false;
+        }
+        const query = tab.input.uri.query || "";
+        return query.startsWith("filter=custom-") && !validCustomQueries.has(query);
+    });
+
+    sharedCountTracker.setFilters(getAllFilterDefinitions());
+
     if (needsReload) {
-        reloadAllOpenViews();
+        reloadAllViews();
+    } else {
+        refreshAllUiIndicators();
     }
 }
 
@@ -840,7 +1140,7 @@ function clearSession(session) {
     }
     liveLogProvider.update(session.uri, session.model.render());
     updateDecorationsForUri(session.uri);
-    updateFilterStatusBarItems();
+    refreshAllUiIndicators();
 }
 
 function clearActiveView(uriArg) {
@@ -899,35 +1199,16 @@ function registerCustomFilters() {
     }
 }
 
-function buildFilterTooltip(entry, resolvedLogPath, session) {
-    const md = new vscode.MarkdownString(undefined, true);
-    md.isTrusted = false;
-    md.appendMarkdown(`**${entry.label}**\n\n`);
-    md.appendMarkdown(`- **Criteria:** \`${entry.criteria || "(all)"}\`\n`);
-    if (entry.exclude) {
-        md.appendMarkdown(`- **Exclude:** \`${entry.exclude}\`\n`);
-    }
-    md.appendMarkdown(`- **Log:** \`${resolvedLogPath}\`\n`);
-    if (session) {
-        const count = session.model.totalMatchedCount;
-        const status = session.isStandby ? "Standby (waiting for log)" : `${count.toLocaleString("en-US")} matched`;
-        md.appendMarkdown(`- **Tab Status:** ${status}`);
-    } else {
-        md.appendMarkdown("- **Tab Status:** Closed (click to open)");
-    }
-    return md;
-}
-
 function updateFilterStatusBarItems() {
     const resolvedLogPath = path.join(getLogDirectory(), LOG_FILE);
     for (const entry of filterStatusBarEntries) {
-        const session = sessionsByKey.get(entry.key);
-        if (session && !session.isStandby) {
-            entry.item.text = `$(filter) ${entry.label} (${session.model.totalMatchedCount})`;
+        if (sharedCountTracker.logExists) {
+            const count = sharedCountTracker.getCount(entry.key);
+            entry.item.text = `${entry.label} (${formatCompactCount(count)})`;
         } else {
-            entry.item.text = `$(filter) ${entry.label}`;
+            entry.item.text = entry.label;
         }
-        entry.item.tooltip = buildFilterTooltip(entry, resolvedLogPath, session);
+        entry.item.tooltip = buildFilterTooltip(entry, resolvedLogPath);
     }
 }
 
@@ -960,28 +1241,7 @@ function refreshStatusBarItems() {
     livePauseStatusBarItem.show();
     statusBarItems.push(livePauseStatusBarItem);
 
-    const standardButtons = [
-        {
-            key: "builtin:error",
-            label: "Error",
-            criteria: "error:",
-            exclude: "",
-            command: "starfieldLogButtons.error",
-            color: "#ff5555",
-            priority: 990
-        },
-        {
-            key: "builtin:warning",
-            label: "Warning",
-            criteria: "warning",
-            exclude: "",
-            command: "starfieldLogButtons.warning",
-            color: "#ffd93d",
-            priority: 980
-        }
-    ];
-
-    standardButtons.forEach(btn => {
+    BUILTIN_FILTERS.forEach(btn => {
         const item = vscode.window.createStatusBarItem(
             vscode.StatusBarAlignment.Left,
             btn.priority
@@ -995,13 +1255,18 @@ function refreshStatusBarItems() {
             label: btn.label,
             criteria: btn.criteria,
             exclude: btn.exclude,
+            color: btn.color,
+            isBuiltin: true,
             item
         });
     });
 
     const customFilters = getCustomFilters();
     customFilters.forEach((filter, index) => {
-        const color = filter.color || CUSTOM_FILTER_PALETTE[index % CUSTOM_FILTER_PALETTE.length];
+        if (filter.pinned === false) {
+            return;
+        }
+        const color = getCustomFilterColor(filter, index);
         const label = filter.name || "Filter";
         const item = vscode.window.createStatusBarItem(
             vscode.StatusBarAlignment.Left,
@@ -1016,6 +1281,9 @@ function refreshStatusBarItems() {
             label,
             criteria: filter.criteria || "",
             exclude: filter.exclude || "",
+            color,
+            pinned: true,
+            isBuiltin: false,
             item
         });
     });
@@ -1033,184 +1301,513 @@ async function saveCustomFilters(filters) {
 
 async function toggleStatusBarButtons() {
     const current = shouldShowStatusBarButtons();
+    const next = !current;
     await getConfiguration().update(
         "showStatusBarButtons",
-        !current,
+        next,
         vscode.ConfigurationTarget.Global
     );
+    if (!next) {
+        void vscode.window
+            .showInformationMessage(
+                "Starfield status bar buttons hidden. Use the Starfield Logs sidebar or 'Starfield: Toggle Log Buttons in Status Bar' to restore them.",
+                "Restore Buttons"
+            )
+            .then(choice => {
+                if (choice === "Restore Buttons") {
+                    void getConfiguration().update(
+                        "showStatusBarButtons",
+                        true,
+                        vscode.ConfigurationTarget.Global
+                    );
+                }
+            });
+    }
 }
 
-async function manageFilters() {
+function extractFilterId(arg) {
+    if (!arg) {
+        return "";
+    }
+    if (typeof arg === "string") {
+        return arg;
+    }
+    if (arg.filter && arg.filter.id) {
+        return arg.filter.id;
+    }
+    if (arg.id) {
+        return String(arg.id).replace(/^custom:/, "");
+    }
+    return "";
+}
+
+async function createAndOpenCustomFilter({ name, criteria, exclude = "" }) {
+    const filters = getCustomFilters();
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const color = assignUniqueColor(filters);
+    const filter = {
+        id,
+        name: name.trim(),
+        criteria,
+        ...(exclude ? { exclude } : {}),
+        color,
+        pinned: true
+    };
+    await saveCustomFilters([...filters, filter]);
+    await openFilterSession({
+        key: `custom:${filter.id}`,
+        label: filter.name,
+        criteria: filter.criteria,
+        exclude: filter.exclude || ""
+    });
+    return filter;
+}
+
+async function addCustomFilterFlow() {
+    const name = await vscode.window.showInputBox({
+        title: "Add Custom Starfield Log Filter",
+        prompt: "Button / filter name",
+        placeHolder: "For example: DarkStar or Ship repairs",
+        validateInput: value => (value.trim() ? undefined : "Enter a filter name.")
+    });
+    if (!name) {
+        return;
+    }
+    const trimmedName = name.trim();
+    const criteria = await vscode.window.showInputBox({
+        title: `Add Filter: ${trimmedName}`,
+        prompt: "Criteria: Plain text (separate multiple terms with , or |) or /regex/i",
+        value: trimmedName,
+        valueSelection: [0, trimmedName.length],
+        placeHolder: "For example: [DS.TGO] or DSQT, DSQ or /error|exception/i",
+        validateInput: value => (value ? undefined : "Enter search criteria.")
+    });
+    if (!criteria) {
+        return;
+    }
+    const exclude = await vscode.window.showInputBox({
+        title: `Add Filter: ${trimmedName}`,
+        prompt: "Optional exclude pattern: Plain text (separate multiple terms with , or |) or /regex/i",
+        placeHolder: "Leave blank for none, or enter noise to skip"
+    });
+    if (exclude === undefined) {
+        return;
+    }
+    const filter = await createAndOpenCustomFilter({
+        name: trimmedName,
+        criteria,
+        exclude
+    });
+    void vscode.window.showInformationMessage(`Added filter "${filter.name}".`);
+}
+
+async function filterBySelection() {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor || editor.selection.isEmpty) {
+        void vscode.window.showInformationMessage(
+            "Select text in a Papyrus log first to create a filter."
+        );
+        return;
+    }
+    const rawSelection = editor.document.getText(editor.selection);
+    const firstLine =
+        rawSelection
+            .split(/\r?\n/)
+            .map(line => line.trim())
+            .find(Boolean) || "";
+    if (!firstLine) {
+        void vscode.window.showInformationMessage("Selected text is empty.");
+        return;
+    }
+
+    const name = await vscode.window.showInputBox({
+        title: "Starfield: Filter Log by Selection",
+        prompt: `Filter name (criteria set to "${firstLine}"; press Enter to create and open)`,
+        value: firstLine,
+        valueSelection: [0, firstLine.length],
+        validateInput: value => (value.trim() ? undefined : "Enter a filter name.")
+    });
+    if (!name) {
+        return;
+    }
+    await createAndOpenCustomFilter({
+        name: name.trim(),
+        criteria: firstLine
+    });
+}
+
+async function deleteCustomFilterById(filterId) {
+    if (!filterId) {
+        return false;
+    }
+    const filters = getCustomFilters();
+    const target = filters.find(f => f.id === filterId);
+    if (!target) {
+        return false;
+    }
+    await disposeSessionAndCloseTabs(`custom:${filterId}`);
+    await saveCustomFilters(filters.filter(f => f.id !== filterId));
+    return true;
+}
+
+async function togglePinCustomFilter(filterId, explicitState) {
+    if (!filterId) {
+        return false;
+    }
+    const filters = getCustomFilters();
+    let changed = false;
+    const updated = filters.map(f => {
+        if (f.id !== filterId) {
+            return f;
+        }
+        const currentPinned = f.pinned !== false;
+        const nextPinned = explicitState !== undefined ? Boolean(explicitState) : !currentPinned;
+        if (nextPinned !== currentPinned) {
+            changed = true;
+        }
+        return { ...f, pinned: nextPinned };
+    });
+    if (changed) {
+        await saveCustomFilters(updated);
+    }
+    return changed;
+}
+
+async function moveCustomFilter(filterId, delta) {
+    if (!filterId) {
+        return;
+    }
+    const filters = [...getCustomFilters()];
+    const index = filters.findIndex(f => f.id === filterId);
+    if (index === -1) {
+        return;
+    }
+    const targetIndex = index + delta;
+    if (targetIndex < 0 || targetIndex >= filters.length) {
+        return;
+    }
+    const [item] = filters.splice(index, 1);
+    filters.splice(targetIndex, 0, item);
+    await saveCustomFilters(filters);
+}
+
+async function pickFilterColor(currentColor, otherFilters) {
+    const items = [
+        {
+            label: "$(sparkle) Auto",
+            description: "Assign next unused palette color",
+            mode: "auto"
+        },
+        {
+            label: "$(edit) Custom hex/CSS color...",
+            description: currentColor ? `Current: ${currentColor}` : "Enter a hex or CSS color",
+            mode: "custom"
+        },
+        {
+            label: "Palette Swatches",
+            kind: vscode.QuickPickItemKind.Separator
+        },
+        ...CUSTOM_FILTER_COLOR_CHOICES.map(swatch => ({
+            label: swatch.label,
+            description: swatch.value,
+            picked: Boolean(
+                currentColor && currentColor.toLowerCase() === swatch.value.toLowerCase()
+            ),
+            mode: "preset",
+            value: swatch.value
+        }))
+    ];
+
+    const picked = await vscode.window.showQuickPick(items, {
+        title: "Choose Filter Status Bar Color",
+        placeHolder: `Current: ${formatColorDisplay(currentColor)}`
+    });
+    if (!picked) {
+        return undefined;
+    }
+    if (picked.mode === "auto") {
+        return assignUniqueColor(otherFilters);
+    }
+    if (picked.mode === "preset") {
+        return picked.value;
+    }
+    const custom = await vscode.window.showInputBox({
+        title: "Custom Status Bar Color",
+        prompt: "Enter a hex color (e.g. #50fa7b) or CSS color, or leave blank for Auto",
+        value: currentColor || ""
+    });
+    if (custom === undefined) {
+        return undefined;
+    }
+    return custom.trim() || assignUniqueColor(otherFilters);
+}
+
+async function editCustomFilterFlow(filterId) {
+    if (!filterId) {
+        return;
+    }
+    while (true) {
+        const filters = getCustomFilters();
+        const target = filters.find(f => f.id === filterId);
+        if (!target) {
+            return;
+        }
+        const isPinned = target.pinned !== false;
+        const fieldItems = [
+            {
+                field: "name",
+                label: `$(tag) Name: ${target.name || "Filter"}`,
+                description: "Rename this filter"
+            },
+            {
+                field: "criteria",
+                label: `$(search) Criteria: ${target.criteria || ""}`,
+                description: "Plain text (separate multiple terms with , or |) or /regex/i"
+            },
+            {
+                field: "exclude",
+                label: `$(exclude) Exclude: ${target.exclude || "(none)"}`,
+                description: "Optional exclude pattern (, or | or /regex/i)"
+            },
+            {
+                field: "color",
+                label: `$(symbol-color) Color: ${formatColorDisplay(target.color)}`,
+                description: "Pick a named palette swatch or custom color"
+            },
+            {
+                field: "pinned",
+                label: `$(${isPinned ? "pinned" : "pin"}) Status Bar: ${isPinned ? "Pinned" : "Hidden (Sidebar only)"}`,
+                description: "Toggle status bar button visibility"
+            },
+            {
+                field: "done",
+                label: "$(check) Done",
+                description: "Close filter editor"
+            }
+        ];
+
+        const picked = await vscode.window.showQuickPick(fieldItems, {
+            title: `Edit Filter: ${target.name || "Filter"}`,
+            placeHolder: "Pick a field to edit (each change saves immediately)"
+        });
+        if (!picked || picked.field === "done") {
+            return;
+        }
+
+        let nextFilter = { ...target };
+        if (picked.field === "name") {
+            const name = await vscode.window.showInputBox({
+                title: `Edit Filter: ${target.name || "Filter"}`,
+                prompt: "Filter name",
+                value: target.name || "",
+                validateInput: value => (value.trim() ? undefined : "Enter a filter name.")
+            });
+            if (!name) {
+                continue;
+            }
+            nextFilter.name = name.trim();
+        } else if (picked.field === "criteria") {
+            const criteria = await vscode.window.showInputBox({
+                title: `Edit Filter: ${target.name || "Filter"}`,
+                prompt: "Criteria: Plain text (separate multiple terms with , or |) or /regex/i",
+                value: target.criteria || "",
+                validateInput: value => (value ? undefined : "Enter search criteria.")
+            });
+            if (!criteria) {
+                continue;
+            }
+            nextFilter.criteria = criteria;
+        } else if (picked.field === "exclude") {
+            const exclude = await vscode.window.showInputBox({
+                title: `Edit Filter: ${target.name || "Filter"}`,
+                prompt: "Optional exclude pattern: Plain text (separate multiple terms with , or |) or /regex/i",
+                value: target.exclude || ""
+            });
+            if (exclude === undefined) {
+                continue;
+            }
+            if (exclude) {
+                nextFilter.exclude = exclude;
+            } else {
+                delete nextFilter.exclude;
+            }
+        } else if (picked.field === "color") {
+            const chosenColor = await pickFilterColor(
+                target.color || "",
+                filters.filter(f => f.id !== target.id)
+            );
+            if (chosenColor === undefined) {
+                continue;
+            }
+            nextFilter.color = chosenColor;
+        } else if (picked.field === "pinned") {
+            nextFilter.pinned = !isPinned;
+        }
+
+        const updated = filters.map(f => (f.id === filterId ? nextFilter : f));
+        await saveCustomFilters(updated);
+    }
+}
+
+function buildManageFiltersItems() {
     const filters = getCustomFilters();
     const statusBarVisible = shouldShowStatusBarButtons();
-    const actions = [
-        { label: "Add a custom filter", action: "add" },
-        ...(filters.length > 0
-            ? [
-                  { label: "Edit a custom filter", action: "edit" },
-                  { label: "Remove a custom filter", action: "remove" }
-              ]
-            : []),
+    const items = [
+        { label: "$(add) Add a custom filter", action: "add" },
         {
-            label: "Clear all open filtered views",
+            label: "$(refresh) Reload all filtered views",
+            description: `${sessionsByKey.size} open`,
+            action: "reloadAll"
+        },
+        {
+            label: "$(close-all) Close all filtered tabs",
+            description: `${sessionsByKey.size} open`,
+            action: "closeAll"
+        },
+        {
+            label: "$(clear-all) Clear all open filtered views",
             description: `${sessionsByKey.size} open`,
             action: "clearAll"
         },
-        { label: "Open full Papyrus.0.log", action: "openFull" },
-        { label: "Choose Papyrus log folder", action: "chooseDir" },
+        { label: "$(go-to-file) Open full Papyrus.0.log", action: "openFull" },
+        { label: "$(folder-opened) Choose Papyrus log folder", action: "chooseDir" },
         {
-            label: "Toggle status bar log buttons",
+            label: "$(layout-statusbar) Toggle status bar log buttons",
             description: statusBarVisible ? "Currently shown" : "Currently hidden",
             action: "toggleStatusBar"
         }
     ];
 
-    const picked = await vscode.window.showQuickPick(actions, {
-        placeHolder: "Choose a Starfield Log Buttons action"
+    if (filters.length > 0) {
+        items.push({
+            label: "Custom Filters",
+            kind: vscode.QuickPickItemKind.Separator
+        });
+        for (const filter of filters) {
+            const key = `custom:${filter.id}`;
+            const isPinned = filter.pinned !== false;
+            const countText = sharedCountTracker.logExists
+                ? sharedCountTracker.getCount(key).toLocaleString("en-US")
+                : "Standby";
+            items.push({
+                label: `$(filter) ${filter.name || "Filter"}`,
+                description: `${countText} | ${isPinned ? "Pinned" : "Sidebar only"}`,
+                detail: `Criteria: ${filter.criteria || "(all)"}${filter.exclude ? `  |  Exclude: ${filter.exclude}` : ""}  |  Color: ${formatColorDisplay(filter.color)}`,
+                action: "openFilter",
+                filter,
+                buttons: [
+                    {
+                        iconPath: new vscode.ThemeIcon("edit"),
+                        tooltip: "Edit filter",
+                        buttonAction: "edit"
+                    },
+                    {
+                        iconPath: new vscode.ThemeIcon(isPinned ? "pinned" : "pin"),
+                        tooltip: isPinned ? "Unpin from status bar" : "Pin to status bar",
+                        buttonAction: "togglePin"
+                    },
+                    {
+                        iconPath: new vscode.ThemeIcon("trash"),
+                        tooltip: "Delete filter",
+                        buttonAction: "delete"
+                    }
+                ]
+            });
+        }
+    }
+
+    return items;
+}
+
+async function manageFilters() {
+    const qp = vscode.window.createQuickPick();
+    qp.title = "Manage Starfield Log Filters";
+    qp.placeholder =
+        "Choose an action or click a custom filter (row buttons: edit, pin, delete)";
+    qp.matchOnDescription = true;
+    qp.matchOnDetail = true;
+    qp.items = buildManageFiltersItems();
+
+    let busy = false;
+    qp.onDidTriggerItemButton(async event => {
+        if (busy) {
+            return;
+        }
+        const { item, button } = event;
+        if (!item || !item.filter || !button) {
+            return;
+        }
+        busy = true;
+        try {
+            if (button.buttonAction === "edit") {
+                qp.hide();
+                await editCustomFilterFlow(item.filter.id);
+                return;
+            }
+            if (button.buttonAction === "togglePin") {
+                await togglePinCustomFilter(item.filter.id);
+                qp.items = buildManageFiltersItems();
+                return;
+            }
+            if (button.buttonAction === "delete") {
+                await deleteCustomFilterById(item.filter.id);
+                qp.items = buildManageFiltersItems();
+            }
+        } finally {
+            busy = false;
+        }
     });
-    if (!picked) {
-        return;
-    }
 
-    if (picked.action === "add") {
-        const name = await vscode.window.showInputBox({
-            prompt: "Button name",
-            placeHolder: "For example: DarkStar or Ship repairs",
-            validateInput: value => (value.trim() ? undefined : "Enter a button name.")
-        });
-        if (!name) {
+    qp.onDidAccept(async () => {
+        const picked = qp.selectedItems[0];
+        if (!picked) {
             return;
         }
-        const criteria = await vscode.window.showInputBox({
-            prompt: "Criteria to find in Papyrus.0.log (plain text or /regex/i)",
-            placeHolder: "For example: [DS.TGO] or /error|exception/i",
-            validateInput: value => (value ? undefined : "Enter search criteria.")
-        });
-        if (!criteria) {
-            return;
-        }
-        const exclude = await vscode.window.showInputBox({
-            prompt: "Optional exclude pattern (plain text or /regex/i, leave blank for none)",
-            placeHolder: "For example: Cannot open store for class"
-        });
-        if (exclude === undefined) {
-            return;
-        }
-        const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-        const color = assignUniqueColor(filters);
-        const filter = {
-            id,
-            name: name.trim(),
-            criteria,
-            ...(exclude ? { exclude } : {}),
-            color
-        };
-        await saveCustomFilters([...filters, filter]);
-        void vscode.window.showInformationMessage(`Added filter "${filter.name}".`);
-        return;
-    }
+        qp.hide();
 
-    if (picked.action === "edit") {
-        const selected = await vscode.window.showQuickPick(
-            filters.map(filter => ({
-                label: filter.name,
-                description: `Criteria: "${filter.criteria}"${filter.exclude ? ` | Exclude: "${filter.exclude}"` : ""}`,
-                detail: `Color: ${filter.color || "Auto"}`,
-                filter
-            })),
-            { placeHolder: "Choose a custom filter to edit" }
-        );
-        if (!selected) {
+        if (picked.action === "add") {
+            await addCustomFilterFlow();
             return;
         }
-        const targetFilter = selected.filter;
-        const name = await vscode.window.showInputBox({
-            prompt: "Button name",
-            value: targetFilter.name || "",
-            validateInput: value => (value.trim() ? undefined : "Enter a button name.")
-        });
-        if (!name) {
+        if (picked.action === "reloadAll") {
+            reloadAllViews();
             return;
         }
-        const criteria = await vscode.window.showInputBox({
-            prompt: "Criteria (plain text or /regex/i)",
-            value: targetFilter.criteria || "",
-            validateInput: value => (value ? undefined : "Enter search criteria.")
-        });
-        if (!criteria) {
+        if (picked.action === "closeAll") {
+            await closeAllFilteredTabs();
             return;
         }
-        const exclude = await vscode.window.showInputBox({
-            prompt: "Optional exclude pattern (plain text or /regex/i, leave blank for none)",
-            value: targetFilter.exclude || ""
-        });
-        if (exclude === undefined) {
+        if (picked.action === "clearAll") {
+            clearAllViews();
             return;
         }
-        const color = await vscode.window.showInputBox({
-            prompt: "Status bar color (hex or CSS color, leave blank for auto)",
-            value: targetFilter.color || ""
-        });
-        if (color === undefined) {
+        if (picked.action === "openFull") {
+            await openFullLog();
             return;
         }
-
-        const updated = filters.map(f => {
-            if (f.id !== targetFilter.id) {
-                return f;
-            }
-            const next = {
-                id: f.id,
-                name: name.trim(),
-                criteria,
-                color: color.trim() || assignUniqueColor(filters.filter(other => other.id !== f.id))
-            };
-            if (exclude) {
-                next.exclude = exclude;
-            }
-            return next;
-        });
-        await saveCustomFilters(updated);
-        void vscode.window.showInformationMessage(`Updated filter "${name.trim()}".`);
-        return;
-    }
-
-    if (picked.action === "remove") {
-        const selected = await vscode.window.showQuickPick(
-            filters.map(filter => ({
-                label: filter.name,
-                description: `Criteria: "${filter.criteria}"`,
-                detail: `Color: ${filter.color || "Auto"}`,
-                filter
-            })),
-            { placeHolder: "Choose a custom filter to remove" }
-        );
-        if (!selected) {
+        if (picked.action === "chooseDir") {
+            await chooseLogDirectory();
             return;
         }
-        await saveCustomFilters(filters.filter(filter => filter.id !== selected.filter.id));
-        void vscode.window.showInformationMessage(`Removed filter "${selected.filter.name}".`);
-        return;
-    }
+        if (picked.action === "toggleStatusBar") {
+            await toggleStatusBarButtons();
+            return;
+        }
+        if (picked.action === "openFilter" && picked.filter) {
+            await openFilterSession({
+                key: `custom:${picked.filter.id}`,
+                label: picked.filter.name || "Filter",
+                criteria: picked.filter.criteria || "",
+                exclude: picked.filter.exclude || ""
+            });
+        }
+    });
 
-    if (picked.action === "clearAll") {
-        clearAllViews();
-        return;
-    }
+    qp.onDidHide(() => {
+        qp.dispose();
+    });
 
-    if (picked.action === "openFull") {
-        await openFullLog();
-        return;
-    }
-
-    if (picked.action === "chooseDir") {
-        await chooseLogDirectory();
-        return;
-    }
-
-    if (picked.action === "toggleStatusBar") {
-        await toggleStatusBarButtons();
-    }
+    qp.show();
 }
 
 async function chooseLogDirectory() {
@@ -1233,7 +1830,16 @@ async function chooseLogDirectory() {
 }
 
 function activate(context) {
+    syncLiveContextKey();
+    sharedCountTracker.setFilters(getAllFilterDefinitions());
+
+    const filtersTreeView = vscode.window.createTreeView("starfieldLogButtons.filtersView", {
+        treeDataProvider: filtersTreeProvider,
+        showCollapseAll: false
+    });
+
     context.subscriptions.push(
+        filtersTreeView,
         vscode.workspace.registerTextDocumentContentProvider("starfield-log", liveLogProvider),
         vscode.languages.registerDocumentLinkProvider(
             { scheme: "starfield-log" },
@@ -1248,10 +1854,7 @@ function activate(context) {
             if (session) {
                 sessionsByUri.delete(uriStr);
                 sessionsByKey.delete(session.key);
-                if (sessionsByKey.size === 0) {
-                    stopSharedPoller();
-                }
-                updateFilterStatusBarItems();
+                refreshAllUiIndicators();
             }
             liveLogProvider.delete(doc.uri);
         }),
@@ -1316,20 +1919,24 @@ function activate(context) {
 
     registerCustomFilters();
     refreshStatusBarItems();
+    startSharedPoller();
+    initialPollTimer = setTimeout(() => {
+        initialPollTimer = null;
+        pollSharedLog();
+    }, 0);
 
     context.subscriptions.push(
         vscode.workspace.onDidChangeConfiguration(event => {
             if (event.affectsConfiguration("starfieldLogButtons.customFilters")) {
                 registerCustomFilters();
                 refreshStatusBarItems();
-                syncCustomSessionsWithConfig();
+                void syncCustomSessionsWithConfig();
             }
             if (event.affectsConfiguration("starfieldLogButtons.showStatusBarButtons")) {
                 refreshStatusBarItems();
             }
             if (event.affectsConfiguration("starfieldLogButtons.logDirectory")) {
-                reloadAllOpenViews();
-                updateFilterStatusBarItems();
+                reloadAllViews();
             }
             if (event.affectsConfiguration("starfieldLogButtons.maxDisplayedEntries")) {
                 const nextCap = getMaxDisplayedEntries();
@@ -1344,7 +1951,7 @@ function activate(context) {
                     }
                 }
                 if (needsReload) {
-                    reloadAllOpenViews();
+                    reloadAllViews();
                 } else {
                     for (const session of sessionsByKey.values()) {
                         session.model.setMaxDisplayedEntries(nextCap);
@@ -1363,12 +1970,43 @@ function activate(context) {
             openFilterSession({ key: "builtin:warning", label: "Warning", criteria: "warning" })
         ),
         vscode.commands.registerCommand("starfieldLogButtons.manageFilters", manageFilters),
+        vscode.commands.registerCommand("starfieldLogButtons.addFilter", addCustomFilterFlow),
         vscode.commands.registerCommand("starfieldLogButtons.chooseLogDirectory", chooseLogDirectory),
         vscode.commands.registerCommand("starfieldLogButtons.toggleLivePause", toggleAutoscroll),
+        vscode.commands.registerCommand("starfieldLogButtons.pauseAutoscroll", () =>
+            setAutoscrollEnabled(false)
+        ),
+        vscode.commands.registerCommand("starfieldLogButtons.resumeAutoscroll", () =>
+            setAutoscrollEnabled(true)
+        ),
+        vscode.commands.registerCommand("starfieldLogButtons.reloadAllViews", reloadAllViews),
+        vscode.commands.registerCommand("starfieldLogButtons.closeAllViews", closeAllFilteredTabs),
         vscode.commands.registerCommand("starfieldLogButtons.clearActiveView", clearActiveView),
         vscode.commands.registerCommand("starfieldLogButtons.openFullLog", openFullLog),
         vscode.commands.registerCommand("starfieldLogButtons.toggleStatusBar", toggleStatusBarButtons),
-        vscode.commands.registerCommand("starfieldLogButtons.jumpToLog", jumpToLog)
+        vscode.commands.registerCommand("starfieldLogButtons.filterBySelection", filterBySelection),
+        vscode.commands.registerCommand("starfieldLogButtons.jumpToLog", jumpToLog),
+        vscode.commands.registerCommand("starfieldLogButtons.editFilterItem", arg =>
+            editCustomFilterFlow(extractFilterId(arg))
+        ),
+        vscode.commands.registerCommand("starfieldLogButtons.deleteFilterItem", arg =>
+            deleteCustomFilterById(extractFilterId(arg))
+        ),
+        vscode.commands.registerCommand("starfieldLogButtons.togglePinFilterItem", arg =>
+            togglePinCustomFilter(extractFilterId(arg))
+        ),
+        vscode.commands.registerCommand("starfieldLogButtons.pinFilterItem", arg =>
+            togglePinCustomFilter(extractFilterId(arg), true)
+        ),
+        vscode.commands.registerCommand("starfieldLogButtons.unpinFilterItem", arg =>
+            togglePinCustomFilter(extractFilterId(arg), false)
+        ),
+        vscode.commands.registerCommand("starfieldLogButtons.moveFilterUp", arg =>
+            moveCustomFilter(extractFilterId(arg), -1)
+        ),
+        vscode.commands.registerCommand("starfieldLogButtons.moveFilterDown", arg =>
+            moveCustomFilter(extractFilterId(arg), 1)
+        )
     );
 }
 
@@ -1380,6 +2018,7 @@ function deactivate() {
     liveLogProvider.clear();
     disposeDynamicResources();
     editorScrollState = new WeakMap();
+    filtersTreeProvider.dispose();
     timestampDecorationType.dispose();
 }
 
