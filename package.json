@@ -1,7 +1,7 @@
 {
     "name": "starfield-log-buttons",
     "displayName": "Starfield Log Buttons",
-    "version": "1.4.0",
+    "version": "1.4.1",
     "publisher": "fearthereaper",
     "author": "FearTheReaper",
     "description": "Portable Papyrus log filters for Starfield with a sidebar, persistent counts, multi-term/regex/exclude rules, clickable timestamps, and Live/Pause.",

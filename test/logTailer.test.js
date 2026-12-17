@@ -770,7 +770,7 @@ test("package.json and starfield-papyrus-log TextMate grammar are valid", () => 
     const pkg = JSON.parse(
         fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8")
     );
-    assert.equal(pkg.version, "1.4.0");
+    assert.equal(pkg.version, "1.4.1");
     assert.equal(pkg.author, "FearTheReaper");
     assert.ok(pkg.contributes.languages.some(l => l.id === "starfield-papyrus-log"));
     assert.ok(pkg.contributes.grammars.some(g => g.language === "starfield-papyrus-log"));
