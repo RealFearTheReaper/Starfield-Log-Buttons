@@ -2,7 +2,7 @@
 
 A VS Code extension that live-streams your Starfield `Papyrus.0.log` (and rotated `Papyrus.1–3.log` logs) with stack-aware filter tabs and a dedicated sidebar. Click the **Starfield Logs** Activity Bar view or status-bar buttons to watch errors, warnings, or custom mod tags with live persistent match counts, and click any timestamp to jump straight to that line in the active full log.
 
-![Starfield Log Buttons extension in VS Code showing live filtered Papyrus log tabs and status bar controls](https://github.com/user-attachments/assets/07b6c0f6-09df-400b-8a43-ed4531ee3b34)
+![Starfield Log Buttons extension in VS Code showing live filtered Papyrus log tabs and status bar controls](images/screenshot.jpg)
 
 ## Features
 
