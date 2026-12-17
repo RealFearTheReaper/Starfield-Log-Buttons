@@ -475,14 +475,52 @@ function toggleAutoscroll() {
     setAutoscrollEnabled(!isAutoscrollEnabled);
 }
 
+function normalizeFsPathForCompare(fsPath) {
+    if (typeof fsPath !== "string" || !fsPath) {
+        return "";
+    }
+    const normalized = path.normalize(fsPath);
+    return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
+function findOpenFileTabViewColumn(targetFsPath) {
+    const tabGroupsApi = vscode.window.tabGroups;
+    if (!tabGroupsApi || !Array.isArray(tabGroupsApi.all)) {
+        return undefined;
+    }
+    const expected = normalizeFsPathForCompare(targetFsPath);
+    if (!expected) {
+        return undefined;
+    }
+    for (const group of tabGroupsApi.all) {
+        for (const tab of group.tabs || []) {
+            const inputUri = tab && tab.input && tab.input.uri;
+            if (
+                inputUri &&
+                inputUri.scheme === "file" &&
+                typeof inputUri.fsPath === "string" &&
+                normalizeFsPathForCompare(inputUri.fsPath) === expected
+            ) {
+                return group.viewColumn;
+            }
+        }
+    }
+    return undefined;
+}
+
 async function openFullLogWithFallback(logPath, targetZeroBasedLine = null) {
     const fileUri = vscode.Uri.file(logPath);
+    const existingViewColumn = findOpenFileTabViewColumn(fileUri.fsPath || logPath);
+    const showOptions =
+        existingViewColumn !== undefined
+            ? { preview: false, viewColumn: existingViewColumn }
+            : { preview: false };
     try {
         const doc = await vscode.workspace.openTextDocument(fileUri);
-        const editor = await vscode.window.showTextDocument(doc, { preview: false });
+        const editor = await vscode.window.showTextDocument(doc, showOptions);
         return { doc, editor, usedLargeFileFallback: false };
     } catch (_) {
-        const options = { preview: false };
+        const options = { ...showOptions };
         if (typeof targetZeroBasedLine === "number" && targetZeroBasedLine >= 0) {
             const pos = new vscode.Position(targetZeroBasedLine, 0);
             options.selection = new vscode.Range(pos, pos);
@@ -1221,6 +1259,16 @@ function refreshStatusBarItems() {
     if (!shouldShowStatusBarButtons()) {
         return;
     }
+
+    const homeLogItem = vscode.window.createStatusBarItem(
+        vscode.StatusBarAlignment.Left,
+        1005
+    );
+    homeLogItem.text = "📜 Log";
+    homeLogItem.tooltip = "Starfield: Jump to main Papyrus.0.log";
+    homeLogItem.command = "starfieldLogButtons.openFullLog";
+    homeLogItem.show();
+    statusBarItems.push(homeLogItem);
 
     const manageFiltersItem = vscode.window.createStatusBarItem(
         vscode.StatusBarAlignment.Left,

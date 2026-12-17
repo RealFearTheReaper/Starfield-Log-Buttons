@@ -10,6 +10,7 @@ A VS Code extension that live-streams your Starfield `Papyrus.0.log` with stack-
   - Browse **Built-in Filters** (`Error`, `Warning`) and **Custom Filters** in the Activity Bar with live comma-formatted match counts (or `Standby` when `Papyrus.0.log` is absent).
   - Edit, delete, reorder (`Move Up` / `Move Down`), or pin/unpin custom filters directly from inline item buttons and the view toolbar (**Add**, **Reload All**, **Close All**, **Open Full Log**, **Toggle Status Bar**).
 - **Persistent Background Counts & Decluttered Status Bar:**
+  - Click the `📜 Log` Home button on the left end of the status bar (next to **Manage Filters**) to jump straight back to your main `Papyrus.0.log` tab—focusing the existing tab across split editor groups instead of opening a duplicate.
   - Match counts update continuously in the background even when filter tabs are closed, using compact status-bar labels (`Error (4.9k)`, `DarkStar (55)`) and exact counts in tooltips and the sidebar.
   - Pin only your high-priority custom filters to the status bar (`pinned: true/false`) while keeping everything else one click away in the sidebar and **Manage Filters**.
 - **Zero-Friction Filter Creation & Single-Field Editing:**
@@ -26,10 +27,10 @@ A VS Code extension that live-streams your Starfield `Papyrus.0.log` with stack-
 
 ### Option A: Install from `.vsix` Package (Recommended)
 
-1. Download **`starfield-log-buttons-1.4.0.vsix`** from the [Releases](https://github.com/RealFearTheReaper/Starfield-Log-Buttons/releases) page.
+1. Download **`starfield-log-buttons-1.4.1.vsix`** from the [Releases](https://github.com/RealFearTheReaper/Starfield-Log-Buttons/releases) page.
 2. In VS Code, open the Extensions view (`Ctrl+Shift+X`).
 3. Click the `...` menu in the top-right corner of the Extensions panel and select **Install from VSIX...**.
-4. Select `starfield-log-buttons-1.4.0.vsix`.
+4. Select `starfield-log-buttons-1.4.1.vsix`.
 
 ### Option B: Install from Repository Source
 
@@ -61,7 +62,7 @@ A VS Code extension that live-streams your Starfield `Papyrus.0.log` with stack-
 | `Starfield: Reload All Filtered Views` | Re-scans `Papyrus.0.log` across all open filtered tabs and background counts |
 | `Starfield: Close All Filtered Tabs` | Closes all open `starfield-log:` filtered tabs across editor groups |
 | `Starfield: Clear Filtered Log View` | Clears entries from the active filtered tab |
-| `Starfield: Open Full Papyrus.0.log` | Opens the active `Papyrus.0.log` directly |
+| `Starfield: Open Full Papyrus.0.log` | Opens or focuses the active `Papyrus.0.log` tab across editor groups (also via `📜 Log`) |
 
 ## License
 
