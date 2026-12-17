@@ -6,6 +6,8 @@ const {
     extractTimestamp,
     expandPath,
     resolveDefaultLogDirectory,
+    isPapyrusLogPath,
+    formatHomeLogLabel,
     formatCompactCount,
     IncrementalLogReader,
     PapyrusEntryGrouper,
@@ -14,7 +16,7 @@ const {
     evaluateScrollPause
 } = require("./lib/logTailer");
 
-const LOG_FILE = "Papyrus.0.log";
+const DEFAULT_LOG_FILE = "Papyrus.0.log";
 const PAPYRUS_LANGUAGE_ID = "starfield-papyrus-log";
 const POLL_INTERVAL_MS = 500;
 const DECORATION_VIEWPORT_PADDING = 50;
@@ -23,7 +25,9 @@ const PROGRAMMATIC_SCROLL_SUPPRESS_MS = 120;
 let customFilterDisposables = [];
 let statusBarItems = [];
 let filterStatusBarEntries = [];
+let homeLogStatusBarItem = null;
 let livePauseStatusBarItem = null;
+let activeLogPath = null;
 let isAutoscrollEnabled = true;
 
 const sessionsByKey = new Map();
@@ -184,8 +188,8 @@ function getLogDirectory() {
     if (raw) {
         const expanded = expandPath(raw);
         if (
-            !fs.existsSync(path.join(expanded, LOG_FILE)) &&
-            fs.existsSync(path.join(expanded, "Script", LOG_FILE))
+            !fs.existsSync(path.join(expanded, DEFAULT_LOG_FILE)) &&
+            fs.existsSync(path.join(expanded, "Script", DEFAULT_LOG_FILE))
         ) {
             return path.join(expanded, "Script");
         }
@@ -194,9 +198,11 @@ function getLogDirectory() {
     return resolveDefaultLogDirectory();
 }
 
-function getStandbyLines(logDirectory) {
+function getStandbyLines(logPath) {
+    const fileName = path.basename(logPath) || DEFAULT_LOG_FILE;
+    const dir = path.dirname(logPath);
     return [
-        `# Waiting for ${LOG_FILE} in ${logDirectory}...`,
+        `# Waiting for ${fileName} in ${dir}...`,
         "# Tip: Ensure [Papyrus] bEnableLogging=1 and bEnableTrace=1 are set in StarfieldCustom.ini"
     ];
 }
@@ -322,6 +328,7 @@ class LogDocumentLinkProvider {
         const links = [];
         const lineCount = document.lineCount;
         const session = sessionsByUri.get(document.uri.toString());
+        const activeLogName = path.basename(getActiveLogPath());
 
         if (session && session.model && session.model.lineMap.size > 0) {
             for (const [virtualLine, info] of session.model.lineMap.entries()) {
@@ -348,7 +355,7 @@ class LogDocumentLinkProvider {
                     `command:starfieldLogButtons.jumpToLog?${encodeURIComponent(JSON.stringify(payload))}`
                 );
                 const link = new vscode.DocumentLink(range, target);
-                link.tooltip = `Jump to ${ts.bracketed} (line ${info.sourceLine}) in ${LOG_FILE}`;
+                link.tooltip = `Jump to ${ts.bracketed} (line ${info.sourceLine}) in ${activeLogName}`;
                 links.push(link);
             }
             return links;
@@ -374,7 +381,7 @@ class LogDocumentLinkProvider {
                 `command:starfieldLogButtons.jumpToLog?${encodeURIComponent(JSON.stringify(payload))}`
             );
             const link = new vscode.DocumentLink(range, target);
-            link.tooltip = `Jump to ${ts.bracketed} in ${LOG_FILE}`;
+            link.tooltip = `Jump to ${ts.bracketed} in ${activeLogName}`;
             links.push(link);
         }
         return links;
@@ -483,6 +490,117 @@ function normalizeFsPathForCompare(fsPath) {
     return process.platform === "win32" ? normalized.toLowerCase() : normalized;
 }
 
+function extractTabFileFsPath(tab) {
+    if (
+        tab &&
+        tab.input &&
+        !tab.input.modified &&
+        tab.input.uri &&
+        tab.input.uri.scheme === "file" &&
+        typeof tab.input.uri.fsPath === "string"
+    ) {
+        return tab.input.uri.fsPath;
+    }
+    return "";
+}
+
+function findOpenPapyrusLogTabPath() {
+    const tabGroupsApi = vscode.window.tabGroups;
+    if (!tabGroupsApi || !Array.isArray(tabGroupsApi.all)) {
+        return "";
+    }
+    const candidates = [];
+    const seen = new Set();
+    const pushTab = tab => {
+        const fsPath = extractTabFileFsPath(tab);
+        if (!fsPath) {
+            return;
+        }
+        const key = normalizeFsPathForCompare(fsPath);
+        if (!key || seen.has(key)) {
+            return;
+        }
+        seen.add(key);
+        candidates.push(fsPath);
+    };
+
+    if (tabGroupsApi.activeTabGroup) {
+        pushTab(tabGroupsApi.activeTabGroup.activeTab);
+        for (const tab of tabGroupsApi.activeTabGroup.tabs || []) {
+            pushTab(tab);
+        }
+    }
+    for (const group of tabGroupsApi.all) {
+        pushTab(group.activeTab);
+    }
+    for (const group of tabGroupsApi.all) {
+        for (const tab of group.tabs || []) {
+            pushTab(tab);
+        }
+    }
+
+    for (const fsPath of candidates) {
+        if (isPapyrusLogPath(fsPath) && fs.existsSync(fsPath)) {
+            return fsPath;
+        }
+    }
+    return "";
+}
+
+function getActiveLogPath() {
+    if (activeLogPath && fs.existsSync(activeLogPath)) {
+        return activeLogPath;
+    }
+    activeLogPath = null;
+
+    const activeEditor = vscode.window.activeTextEditor;
+    if (
+        activeEditor &&
+        activeEditor.document &&
+        activeEditor.document.uri &&
+        activeEditor.document.uri.scheme === "file"
+    ) {
+        const fsPath = activeEditor.document.uri.fsPath;
+        if (isPapyrusLogPath(fsPath) && fs.existsSync(fsPath)) {
+            activeLogPath = fsPath;
+            return activeLogPath;
+        }
+    }
+
+    const openTabPath = findOpenPapyrusLogTabPath();
+    if (openTabPath) {
+        activeLogPath = openTabPath;
+        return activeLogPath;
+    }
+
+    return path.join(getLogDirectory(), DEFAULT_LOG_FILE);
+}
+
+function updateHomeLogButton() {
+    if (!homeLogStatusBarItem) {
+        return;
+    }
+    const activePath = getActiveLogPath();
+    homeLogStatusBarItem.text = formatHomeLogLabel(activePath);
+    homeLogStatusBarItem.tooltip = `Starfield: Jump to ${path.basename(activePath)} (${activePath})`;
+}
+
+function setActiveLogPath(fsPath) {
+    if (typeof fsPath !== "string" || !fsPath) {
+        return;
+    }
+    const prevResolved = activeLogPath || sharedCountTracker.logPath || "";
+    const changed = normalizeFsPathForCompare(fsPath) !== normalizeFsPathForCompare(prevResolved);
+    activeLogPath = fsPath;
+    if (changed) {
+        pollSharedLog();
+        updateHomeLogButton();
+        refreshAllUiIndicators();
+    } else {
+        updateHomeLogButton();
+    }
+}
+
 function findOpenFileTabViewColumn(targetFsPath) {
     const tabGroupsApi = vscode.window.tabGroups;
     if (!tabGroupsApi || !Array.isArray(tabGroupsApi.all)) {
@@ -494,13 +612,8 @@ function findOpenFileTabViewColumn(targetFsPath) {
     }
     for (const group of tabGroupsApi.all) {
         for (const tab of group.tabs || []) {
-            const inputUri = tab && tab.input && tab.input.uri;
-            if (
-                inputUri &&
-                inputUri.scheme === "file" &&
-                typeof inputUri.fsPath === "string" &&
-                normalizeFsPathForCompare(inputUri.fsPath) === expected
-            ) {
+            const fsPath = extractTabFileFsPath(tab);
+            if (fsPath && normalizeFsPathForCompare(fsPath) === expected) {
                 return group.viewColumn;
             }
         }
@@ -547,12 +660,13 @@ function lineMatchesJumpTarget(lineText, timestamp, headerPreview) {
 }
 
 async function openFullLog() {
-    const logDirectory = getLogDirectory();
-    const logPath = path.join(logDirectory, LOG_FILE);
+    const logPath = getActiveLogPath();
+    const logName = path.basename(logPath);
+    const logDirectory = path.dirname(logPath);
     if (!fs.existsSync(logPath)) {
         void vscode.window
             .showWarningMessage(
-                `${LOG_FILE} not found in ${logDirectory}`,
+                `${logName} not found in ${logDirectory}`,
                 "Choose Papyrus Log Folder..."
             )
             .then(choice => {
@@ -580,11 +694,12 @@ async function jumpToLog(arg) {
         target = target[0];
     }
 
-    const logDirectory = getLogDirectory();
-    const logPath = path.join(logDirectory, LOG_FILE);
+    const logPath = getActiveLogPath();
+    const logName = path.basename(logPath);
+    const logDirectory = path.dirname(logPath);
     if (!fs.existsSync(logPath)) {
         void vscode.window
-            .showErrorMessage(`${LOG_FILE} not found in ${logDirectory}`, "Choose Papyrus Log Folder...")
+            .showErrorMessage(`${logName} not found in ${logDirectory}`, "Choose Papyrus Log Folder...")
             .then(choice => {
                 if (choice === "Choose Papyrus Log Folder...") {
                     void chooseLogDirectory();
@@ -673,7 +788,7 @@ async function jumpToLog(arg) {
         editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
     } else {
         void vscode.window.showInformationMessage(
-            `Could not find timestamp ${timestamp} in ${LOG_FILE}.`
+            `Could not find timestamp ${timestamp} in ${logName}.`
         );
     }
 }
@@ -757,7 +872,7 @@ class FiltersTreeDataProvider {
             return item;
         }
 
-        const resolvedLogPath = path.join(getLogDirectory(), LOG_FILE);
+        const resolvedLogPath = getActiveLogPath();
         if (element.kind === "builtin") {
             const btn = element.filter;
             const countText = sharedCountTracker.logExists
@@ -848,6 +963,7 @@ class FiltersTreeDataProvider {
 const filtersTreeProvider = new FiltersTreeDataProvider();
 
 function refreshAllUiIndicators() {
+    updateHomeLogButton();
     updateFilterStatusBarItems();
     filtersTreeProvider.refresh();
 }
@@ -873,8 +989,7 @@ function flushDirtySessions() {
 }
 
 function pollSharedLog() {
-    const logDirectory = getLogDirectory();
-    const logPath = path.join(logDirectory, LOG_FILE);
+    const logPath = getActiveLogPath();
     const activeModels = Array.from(sessionsByKey.values(), s => s.model);
 
     let result;
@@ -900,7 +1015,7 @@ function pollSharedLog() {
         for (const session of sessionsByKey.values()) {
             if (!session.isStandby || result.isReset || result.pathChanged) {
                 session.isStandby = true;
-                session.model.setStandby(getStandbyLines(logDirectory));
+                session.model.setStandby(getStandbyLines(logPath));
             }
         }
         const anyUpdated = flushDirtySessions();
@@ -974,8 +1089,8 @@ async function openFilterSession({ key, label, criteria, exclude = "" }) {
         return;
     }
 
-    const logDirectory = getLogDirectory();
-    const logPath = path.join(logDirectory, LOG_FILE);
+    const logPath = getActiveLogPath();
+    const logDirectory = path.dirname(logPath);
     const uri = buildFilterUri(key, label);
     const model = new FilteredLogSession({
         key,
@@ -1012,7 +1127,7 @@ async function openFilterSession({ key, label, criteria, exclude = "" }) {
             sharedGrouper.adoptSessionState(model, initialGrouper);
         } else {
             session.isStandby = true;
-            model.setStandby(getStandbyLines(logDirectory));
+            model.setStandby(getStandbyLines(logPath));
             showMissingDirectoryPrompt(logDirectory);
         }
         sessionsByKey.set(key, session);
@@ -1023,7 +1138,7 @@ async function openFilterSession({ key, label, criteria, exclude = "" }) {
         pollSharedLog();
         if (!sharedCountTracker.logExists) {
             session.isStandby = true;
-            model.setStandby(getStandbyLines(logDirectory));
+            model.setStandby(getStandbyLines(logPath));
             showMissingDirectoryPrompt(logDirectory);
         }
     }
@@ -1167,12 +1282,11 @@ function clearSession(session) {
     if (!session) {
         return;
     }
-    const logDirectory = getLogDirectory();
-    const logPath = path.join(logDirectory, LOG_FILE);
+    const logPath = getActiveLogPath();
     session.model.reset();
     if (!fs.existsSync(logPath)) {
         session.isStandby = true;
-        session.model.setStandby(getStandbyLines(logDirectory));
+        session.model.setStandby(getStandbyLines(logPath));
     } else {
         session.isStandby = false;
     }
@@ -1214,6 +1328,7 @@ function disposeDynamicResources() {
     statusBarItems.forEach(item => item.dispose());
     statusBarItems = [];
     filterStatusBarEntries = [];
+    homeLogStatusBarItem = null;
     livePauseStatusBarItem = null;
     customFilterDisposables.forEach(d => d.dispose());
     customFilterDisposables = [];
@@ -1238,7 +1353,7 @@ function registerCustomFilters() {
 }
 
 function updateFilterStatusBarItems() {
-    const resolvedLogPath = path.join(getLogDirectory(), LOG_FILE);
+    const resolvedLogPath = getActiveLogPath();
     for (const entry of filterStatusBarEntries) {
         if (sharedCountTracker.logExists) {
             const count = sharedCountTracker.getCount(entry.key);
@@ -1254,21 +1369,21 @@ function refreshStatusBarItems() {
     statusBarItems.forEach(item => item.dispose());
     statusBarItems = [];
     filterStatusBarEntries = [];
+    homeLogStatusBarItem = null;
     livePauseStatusBarItem = null;
 
     if (!shouldShowStatusBarButtons()) {
         return;
     }
 
-    const homeLogItem = vscode.window.createStatusBarItem(
+    homeLogStatusBarItem = vscode.window.createStatusBarItem(
         vscode.StatusBarAlignment.Left,
         1005
     );
-    homeLogItem.text = "📜 Log";
-    homeLogItem.tooltip = "Starfield: Jump to main Papyrus.0.log";
-    homeLogItem.command = "starfieldLogButtons.openFullLog";
-    homeLogItem.show();
-    statusBarItems.push(homeLogItem);
+    homeLogStatusBarItem.command = "starfieldLogButtons.openFullLog";
+    updateHomeLogButton();
+    homeLogStatusBarItem.show();
+    statusBarItems.push(homeLogStatusBarItem);
 
     const manageFiltersItem = vscode.window.createStatusBarItem(
         vscode.StatusBarAlignment.Left,
@@ -1697,9 +1812,102 @@ async function editCustomFilterFlow(filterId) {
     }
 }
 
+function formatFileSize(bytes) {
+    if (!Number.isFinite(bytes) || bytes < 0) {
+        return "0 B";
+    }
+    if (bytes < 1024) {
+        return `${bytes} B`;
+    }
+    if (bytes < 1048576) {
+        return `${(bytes / 1024).toFixed(1)} KB`;
+    }
+    return `${(bytes / 1048576).toFixed(2)} MB`;
+}
+
+async function selectLogFile() {
+    const logDirectory = getLogDirectory();
+    if (!fs.existsSync(logDirectory)) {
+        void vscode.window
+            .showWarningMessage(
+                `Starfield Papyrus log folder not found: ${logDirectory}`,
+                "Choose Papyrus Log Folder..."
+            )
+            .then(choice => {
+                if (choice === "Choose Papyrus Log Folder...") {
+                    void chooseLogDirectory();
+                }
+            });
+        return;
+    }
+
+    let dirEntries = [];
+    try {
+        dirEntries = fs.readdirSync(logDirectory, { withFileTypes: true });
+    } catch (_) {
+        dirEntries = [];
+    }
+
+    const logFiles = dirEntries
+        .filter(entry => entry.isFile() && isPapyrusLogPath(entry.name))
+        .sort((a, b) =>
+            a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" })
+        );
+
+    if (logFiles.length === 0) {
+        void vscode.window
+            .showInformationMessage(
+                `No Papyrus log files found in ${logDirectory}`,
+                "Choose Papyrus Log Folder..."
+            )
+            .then(choice => {
+                if (choice === "Choose Papyrus Log Folder...") {
+                    void chooseLogDirectory();
+                }
+            });
+        return;
+    }
+
+    const currentActivePath = getActiveLogPath();
+    const currentNormalized = normalizeFsPathForCompare(currentActivePath);
+    const items = logFiles.map(entry => {
+        const fullPath = path.join(logDirectory, entry.name);
+        let sizeText = "";
+        let mtimeText = "";
+        try {
+            const stat = fs.statSync(fullPath);
+            sizeText = formatFileSize(stat.size);
+            mtimeText = stat.mtime.toLocaleTimeString([], {
+                hour: "2-digit",
+                minute: "2-digit",
+                second: "2-digit"
+            });
+        } catch (_) {}
+        const isCurrent = normalizeFsPathForCompare(fullPath) === currentNormalized;
+        const metaParts = [isCurrent ? "Active" : "", sizeText, mtimeText].filter(Boolean);
+        return {
+            label: `${isCurrent ? "$(check)" : "$(file)"} ${entry.name}`,
+            description: metaParts.join(" · "),
+            detail: fullPath,
+            filePath: fullPath
+        };
+    });
+
+    const picked = await vscode.window.showQuickPick(items, {
+        title: "Switch Active Papyrus Log",
+        placeHolder: `Active: ${path.basename(currentActivePath)}`
+    });
+    if (!picked || !picked.filePath) {
+        return;
+    }
+    setActiveLogPath(picked.filePath);
+    await openFullLogWithFallback(picked.filePath);
+}
+
 function buildManageFiltersItems() {
     const filters = getCustomFilters();
     const statusBarVisible = shouldShowStatusBarButtons();
+    const activeLogName = path.basename(getActiveLogPath());
     const items = [
         { label: "$(add) Add a custom filter", action: "add" },
         {
@@ -1717,7 +1925,12 @@ function buildManageFiltersItems() {
             description: `${sessionsByKey.size} open`,
             action: "clearAll"
         },
-        { label: "$(go-to-file) Open full Papyrus.0.log", action: "openFull" },
+        { label: `$(go-to-file) Open full ${activeLogName}`, action: "openFull" },
+        {
+            label: "$(files) Switch active Papyrus log...",
+            description: activeLogName,
+            action: "selectLogFile"
+        },
         { label: "$(folder-opened) Choose Papyrus log folder", action: "chooseDir" },
         {
             label: "$(layout-statusbar) Toggle status bar log buttons",
@@ -1833,6 +2046,10 @@ async function manageFilters() {
             await openFullLog();
             return;
         }
+        if (picked.action === "selectLogFile") {
+            await selectLogFile();
+            return;
+        }
         if (picked.action === "chooseDir") {
             await chooseLogDirectory();
             return;
@@ -1874,6 +2091,7 @@ async function chooseLogDirectory() {
         selected[0].fsPath,
         vscode.ConfigurationTarget.Global
     );
+    activeLogPath = null;
     void vscode.window.showInformationMessage(`Papyrus log folder set to ${selected[0].fsPath}.`);
 }
 
@@ -1950,12 +2168,21 @@ function activate(context) {
             }
         }),
         vscode.window.onDidChangeActiveTextEditor(editor => {
-            if (editor && editor.document.uri.scheme === "starfield-log") {
+            if (!editor || !editor.document || !editor.document.uri) {
+                return;
+            }
+            const uri = editor.document.uri;
+            if (uri.scheme === "starfield-log") {
                 applyTimestampDecorations(editor);
+                return;
+            }
+            if (uri.scheme === "file" && isPapyrusLogPath(uri.fsPath)) {
+                setActiveLogPath(uri.fsPath);
             }
         }),
         new vscode.Disposable(() => {
             stopSharedPoller();
+            activeLogPath = null;
             sessionsByKey.clear();
             sessionsByUri.clear();
             ignoreCloseForUris.clear();
@@ -1984,6 +2211,7 @@ function activate(context) {
                 refreshStatusBarItems();
             }
             if (event.affectsConfiguration("starfieldLogButtons.logDirectory")) {
+                activeLogPath = null;
                 reloadAllViews();
             }
             if (event.affectsConfiguration("starfieldLogButtons.maxDisplayedEntries")) {
@@ -2031,6 +2259,7 @@ function activate(context) {
         vscode.commands.registerCommand("starfieldLogButtons.closeAllViews", closeAllFilteredTabs),
         vscode.commands.registerCommand("starfieldLogButtons.clearActiveView", clearActiveView),
         vscode.commands.registerCommand("starfieldLogButtons.openFullLog", openFullLog),
+        vscode.commands.registerCommand("starfieldLogButtons.selectLogFile", selectLogFile),
         vscode.commands.registerCommand("starfieldLogButtons.toggleStatusBar", toggleStatusBarButtons),
         vscode.commands.registerCommand("starfieldLogButtons.filterBySelection", filterBySelection),
         vscode.commands.registerCommand("starfieldLogButtons.jumpToLog", jumpToLog),
@@ -2060,6 +2289,7 @@ function activate(context) {
 
 function deactivate() {
     stopSharedPoller();
+    activeLogPath = null;
     sessionsByKey.clear();
     sessionsByUri.clear();
     ignoreCloseForUris.clear();

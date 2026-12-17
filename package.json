@@ -1,7 +1,7 @@
 {
     "name": "starfield-log-buttons",
     "displayName": "Starfield Log Buttons",
-    "version": "1.4.1",
+    "version": "1.4.2",
     "publisher": "fearthereaper",
     "author": "FearTheReaper",
     "description": "Portable Papyrus log filters for Starfield with a sidebar, persistent counts, multi-term/regex/exclude rules, clickable timestamps, and Live/Pause.",
@@ -183,6 +183,11 @@
                 "command": "starfieldLogButtons.openFullLog",
                 "title": "Starfield: Open Full Papyrus.0.log",
                 "icon": "$(go-to-file)"
+            },
+            {
+                "command": "starfieldLogButtons.selectLogFile",
+                "title": "Starfield: Switch Active Papyrus Log",
+                "icon": "$(files)"
             },
             {
                 "command": "starfieldLogButtons.toggleStatusBar",

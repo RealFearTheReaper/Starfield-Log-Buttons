@@ -7,6 +7,8 @@ const {
     extractTimestamp,
     expandPath,
     resolveDefaultLogDirectory,
+    isPapyrusLogPath,
+    formatHomeLogLabel,
     compileMatcher,
     lineMatchesMarker,
     formatCompactCount,
@@ -766,12 +768,48 @@ test("FilterCountTracker shares reader and grouper stream cleanly with FilteredL
     }
 });
 
+test("isPapyrusLogPath matches rotated Papyrus logs across OSes and rejects virtual or unrelated paths", () => {
+    assert.equal(isPapyrusLogPath("Papyrus.0.log"), true);
+    assert.equal(isPapyrusLogPath("Papyrus.1.log"), true);
+    assert.equal(isPapyrusLogPath("Papyrus.2.log"), true);
+    assert.equal(isPapyrusLogPath("Papyrus.3.log"), true);
+    assert.equal(isPapyrusLogPath("Papyrus.log"), true);
+    assert.equal(isPapyrusLogPath("C:\\Users\\Player\\Documents\\My Games\\Starfield\\Logs\\Script\\papyrus.1.log"), true);
+    assert.equal(isPapyrusLogPath("/home/player/Logs/Script/Papyrus.2.log"), true);
+
+    assert.equal(isPapyrusLogPath("starfield-log:/Papyrus - Error.log"), false);
+    assert.equal(isPapyrusLogPath("starfield-log:/Papyrus.0.log"), false);
+    assert.equal(isPapyrusLogPath("untitled:Papyrus.1.log"), false);
+    assert.equal(isPapyrusLogPath("Papyrus - Error.log"), false);
+    assert.equal(isPapyrusLogPath("Papyrus.txt"), false);
+    assert.equal(isPapyrusLogPath("sfse.log"), false);
+    assert.equal(isPapyrusLogPath(""), false);
+    assert.equal(isPapyrusLogPath(null), false);
+});
+
+test("formatHomeLogLabel returns default label for Papyrus.0.log and rotated stem for .1-.3", () => {
+    assert.equal(formatHomeLogLabel("Papyrus.0.log"), "📜 Log");
+    assert.equal(formatHomeLogLabel("C:\\Logs\\Script\\papyrus.0.log"), "📜 Log");
+    assert.equal(formatHomeLogLabel("/home/player/Script/Papyrus.0.log"), "📜 Log");
+    assert.equal(formatHomeLogLabel(""), "📜 Log");
+    assert.equal(formatHomeLogLabel(null), "📜 Log");
+
+    assert.equal(formatHomeLogLabel("C:\\Logs\\Script\\Papyrus.1.log"), "📜 Papyrus.1");
+    assert.equal(formatHomeLogLabel("/home/player/Script/Papyrus.2.log"), "📜 Papyrus.2");
+    assert.equal(formatHomeLogLabel("Papyrus.3.log"), "📜 Papyrus.3");
+    assert.equal(formatHomeLogLabel("Papyrus.log"), "📜 Papyrus");
+});
+
 test("package.json and starfield-papyrus-log TextMate grammar are valid", () => {
     const pkg = JSON.parse(
         fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8")
     );
-    assert.equal(pkg.version, "1.4.1");
+    assert.equal(pkg.version, "1.4.2");
     assert.equal(pkg.author, "FearTheReaper");
+    assert.equal(pkg.contributes.commands.length, 23);
+    assert.ok(
+        pkg.contributes.commands.some(c => c.command === "starfieldLogButtons.selectLogFile")
+    );
     assert.ok(pkg.contributes.languages.some(l => l.id === "starfield-papyrus-log"));
     assert.ok(pkg.contributes.grammars.some(g => g.language === "starfield-papyrus-log"));
     assert.ok(
