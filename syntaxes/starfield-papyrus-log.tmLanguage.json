@@ -1,0 +1,49 @@
+{
+    "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+    "name": "Starfield Papyrus Log",
+    "scopeName": "source.starfield-papyrus-log",
+    "patterns": [
+        {
+            "name": "comment.line.number-sign.starfield-papyrus-log",
+            "match": "^#.*$"
+        },
+        {
+            "name": "constant.numeric.timestamp.starfield-papyrus-log",
+            "match": "^\\s*\\[(?:\\d{1,2}/\\d{1,2}/\\d{4}\\s*-\\s*)?\\d{1,2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:\\s*[AP]M)?\\]"
+        },
+        {
+            "name": "token.error-token.starfield-papyrus-log",
+            "match": "(?i)\\berror:"
+        },
+        {
+            "name": "token.warn-token.starfield-papyrus-log",
+            "match": "(?i)\\bwarning:"
+        },
+        {
+            "name": "keyword.control.stack.starfield-papyrus-log",
+            "match": "^\\s*stack:\\s*$"
+        },
+        {
+            "match": "(\"([^\"\\r\\n]+\\.psc|<native>)\")\\s+(Line)\\s+(\\d+|\\?)",
+            "captures": {
+                "1": {
+                    "name": "string.quoted.double.script.starfield-papyrus-log"
+                },
+                "3": {
+                    "name": "keyword.other.line.starfield-papyrus-log"
+                },
+                "4": {
+                    "name": "constant.numeric.line-number.starfield-papyrus-log"
+                }
+            }
+        },
+        {
+            "match": "\\(([0-9A-Fa-f]{8})\\)",
+            "captures": {
+                "1": {
+                    "name": "constant.numeric.hex.formid.starfield-papyrus-log"
+                }
+            }
+        }
+    ]
+}

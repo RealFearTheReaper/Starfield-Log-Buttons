@@ -9,3 +9,5 @@ test/**
 node_modules/**
 out/**
 *.log
+AGENTS.md
+DESIGN.md
