@@ -1,10 +1,10 @@
 {
     "name": "starfield-log-buttons",
     "displayName": "Starfield Log Buttons",
-    "version": "1.3.0",
+    "version": "1.4.0",
     "publisher": "fearthereaper",
     "author": "FearTheReaper",
-    "description": "Portable Papyrus log filters for Starfield with stack-aware status-bar buttons, clickable timestamps, regex/exclude rules, and Live/Pause autoscroll.",
+    "description": "Portable Papyrus log filters for Starfield with a sidebar, persistent counts, multi-term/regex/exclude rules, clickable timestamps, and Live/Pause.",
     "license": "MIT",
     "repository": {
         "type": "git",
@@ -103,19 +103,41 @@
                             },
                             "criteria": {
                                 "type": "string",
-                                "description": "Case-insensitive literal text or /pattern/flags regular expression."
+                                "description": "Plain text (separate multiple terms with , or |) or /pattern/flags regular expression."
                             },
                             "exclude": {
                                 "type": "string",
-                                "description": "Optional literal text or /pattern/flags regular expression to exclude noisy entries."
+                                "description": "Optional exclude pattern: plain text (separate multiple terms with , or |) or /pattern/flags regular expression."
                             },
                             "color": {
                                 "type": "string"
+                            },
+                            "pinned": {
+                                "type": "boolean",
+                                "default": true,
+                                "description": "Show this custom filter as a button in the status bar. Unpinned filters stay accessible in the Starfield Logs sidebar and Manage Filters."
                             }
                         }
                     }
                 }
             }
+        },
+        "viewsContainers": {
+            "activitybar": [
+                {
+                    "id": "starfieldLogs",
+                    "title": "Starfield Logs",
+                    "icon": "$(filter)"
+                }
+            ]
+        },
+        "views": {
+            "starfieldLogs": [
+                {
+                    "id": "starfieldLogButtons.filtersView",
+                    "name": "Filters"
+                }
+            ]
         },
         "commands": [
             {
@@ -123,9 +145,34 @@
                 "title": "Starfield: Manage Custom Log Filters"
             },
             {
+                "command": "starfieldLogButtons.addFilter",
+                "title": "Starfield: Add Custom Log Filter",
+                "icon": "$(add)"
+            },
+            {
                 "command": "starfieldLogButtons.toggleLivePause",
                 "title": "Starfield: Toggle Live/Pause Autoscroll",
                 "icon": "$(play)"
+            },
+            {
+                "command": "starfieldLogButtons.pauseAutoscroll",
+                "title": "Starfield: Pause Autoscroll",
+                "icon": "$(debug-pause)"
+            },
+            {
+                "command": "starfieldLogButtons.resumeAutoscroll",
+                "title": "Starfield: Resume Live Autoscroll",
+                "icon": "$(play)"
+            },
+            {
+                "command": "starfieldLogButtons.reloadAllViews",
+                "title": "Starfield: Reload All Filtered Views",
+                "icon": "$(refresh)"
+            },
+            {
+                "command": "starfieldLogButtons.closeAllViews",
+                "title": "Starfield: Close All Filtered Tabs",
+                "icon": "$(close-all)"
             },
             {
                 "command": "starfieldLogButtons.clearActiveView",
@@ -139,7 +186,13 @@
             },
             {
                 "command": "starfieldLogButtons.toggleStatusBar",
-                "title": "Starfield: Toggle Log Buttons in Status Bar"
+                "title": "Starfield: Toggle Log Buttons in Status Bar",
+                "icon": "$(layout-statusbar)"
+            },
+            {
+                "command": "starfieldLogButtons.filterBySelection",
+                "title": "Starfield: Filter Log by Selection",
+                "icon": "$(filter)"
             },
             {
                 "command": "starfieldLogButtons.error",
@@ -156,24 +209,165 @@
             {
                 "command": "starfieldLogButtons.jumpToLog",
                 "title": "Starfield: Jump to Timestamp in Papyrus.0.log"
+            },
+            {
+                "command": "starfieldLogButtons.editFilterItem",
+                "title": "Edit Filter",
+                "icon": "$(edit)"
+            },
+            {
+                "command": "starfieldLogButtons.deleteFilterItem",
+                "title": "Delete Filter",
+                "icon": "$(trash)"
+            },
+            {
+                "command": "starfieldLogButtons.togglePinFilterItem",
+                "title": "Pin / Unpin Status Bar",
+                "icon": "$(pin)"
+            },
+            {
+                "command": "starfieldLogButtons.pinFilterItem",
+                "title": "Pin to Status Bar",
+                "icon": "$(pin)"
+            },
+            {
+                "command": "starfieldLogButtons.unpinFilterItem",
+                "title": "Unpin from Status Bar",
+                "icon": "$(pinned)"
+            },
+            {
+                "command": "starfieldLogButtons.moveFilterUp",
+                "title": "Move Filter Up",
+                "icon": "$(arrow-up)"
+            },
+            {
+                "command": "starfieldLogButtons.moveFilterDown",
+                "title": "Move Filter Down",
+                "icon": "$(arrow-down)"
             }
         ],
         "menus": {
             "editor/title": [
                 {
-                    "command": "starfieldLogButtons.toggleLivePause",
-                    "when": "resourceScheme == starfield-log",
+                    "command": "starfieldLogButtons.pauseAutoscroll",
+                    "when": "resourceScheme == starfield-log && starfieldLogButtons.isLive",
                     "group": "navigation@1"
                 },
                 {
-                    "command": "starfieldLogButtons.clearActiveView",
+                    "command": "starfieldLogButtons.resumeAutoscroll",
+                    "when": "resourceScheme == starfield-log && !starfieldLogButtons.isLive",
+                    "group": "navigation@1"
+                },
+                {
+                    "command": "starfieldLogButtons.reloadAllViews",
                     "when": "resourceScheme == starfield-log",
                     "group": "navigation@2"
                 },
                 {
-                    "command": "starfieldLogButtons.openFullLog",
+                    "command": "starfieldLogButtons.clearActiveView",
                     "when": "resourceScheme == starfield-log",
                     "group": "navigation@3"
+                },
+                {
+                    "command": "starfieldLogButtons.openFullLog",
+                    "when": "resourceScheme == starfield-log",
+                    "group": "navigation@4"
+                }
+            ],
+            "editor/context": [
+                {
+                    "command": "starfieldLogButtons.filterBySelection",
+                    "when": "editorHasSelection && (editorLangId == starfield-papyrus-log || resourceScheme == starfield-log)",
+                    "group": "navigation@1"
+                }
+            ],
+            "view/title": [
+                {
+                    "command": "starfieldLogButtons.addFilter",
+                    "when": "view == starfieldLogButtons.filtersView",
+                    "group": "navigation@1"
+                },
+                {
+                    "command": "starfieldLogButtons.reloadAllViews",
+                    "when": "view == starfieldLogButtons.filtersView",
+                    "group": "navigation@2"
+                },
+                {
+                    "command": "starfieldLogButtons.closeAllViews",
+                    "when": "view == starfieldLogButtons.filtersView",
+                    "group": "navigation@3"
+                },
+                {
+                    "command": "starfieldLogButtons.openFullLog",
+                    "when": "view == starfieldLogButtons.filtersView",
+                    "group": "navigation@4"
+                },
+                {
+                    "command": "starfieldLogButtons.toggleStatusBar",
+                    "when": "view == starfieldLogButtons.filtersView",
+                    "group": "navigation@5"
+                }
+            ],
+            "view/item/context": [
+                {
+                    "command": "starfieldLogButtons.unpinFilterItem",
+                    "when": "view == starfieldLogButtons.filtersView && viewItem == customFilterPinned",
+                    "group": "inline@1"
+                },
+                {
+                    "command": "starfieldLogButtons.pinFilterItem",
+                    "when": "view == starfieldLogButtons.filtersView && viewItem == customFilterUnpinned",
+                    "group": "inline@1"
+                },
+                {
+                    "command": "starfieldLogButtons.editFilterItem",
+                    "when": "view == starfieldLogButtons.filtersView && (viewItem == customFilterPinned || viewItem == customFilterUnpinned)",
+                    "group": "inline@2"
+                },
+                {
+                    "command": "starfieldLogButtons.deleteFilterItem",
+                    "when": "view == starfieldLogButtons.filtersView && (viewItem == customFilterPinned || viewItem == customFilterUnpinned)",
+                    "group": "inline@3"
+                },
+                {
+                    "command": "starfieldLogButtons.moveFilterUp",
+                    "when": "view == starfieldLogButtons.filtersView && (viewItem == customFilterPinned || viewItem == customFilterUnpinned)",
+                    "group": "1_reorder@1"
+                },
+                {
+                    "command": "starfieldLogButtons.moveFilterDown",
+                    "when": "view == starfieldLogButtons.filtersView && (viewItem == customFilterPinned || viewItem == customFilterUnpinned)",
+                    "group": "1_reorder@2"
+                }
+            ],
+            "commandPalette": [
+                {
+                    "command": "starfieldLogButtons.editFilterItem",
+                    "when": "false"
+                },
+                {
+                    "command": "starfieldLogButtons.deleteFilterItem",
+                    "when": "false"
+                },
+                {
+                    "command": "starfieldLogButtons.togglePinFilterItem",
+                    "when": "false"
+                },
+                {
+                    "command": "starfieldLogButtons.pinFilterItem",
+                    "when": "false"
+                },
+                {
+                    "command": "starfieldLogButtons.unpinFilterItem",
+                    "when": "false"
+                },
+                {
+                    "command": "starfieldLogButtons.moveFilterUp",
+                    "when": "false"
+                },
+                {
+                    "command": "starfieldLogButtons.moveFilterDown",
+                    "when": "false"
                 }
             ]
         }

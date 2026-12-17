@@ -9,9 +9,11 @@ const {
     resolveDefaultLogDirectory,
     compileMatcher,
     lineMatchesMarker,
+    formatCompactCount,
     IncrementalLogReader,
     PapyrusEntryGrouper,
     FilteredLogSession,
+    FilterCountTracker,
     evaluateScrollPause
 } = require("../lib/logTailer");
 
@@ -593,15 +595,213 @@ test("PapyrusEntryGrouper handles pre-timestamp standalone lines and cross-poll 
     assert.equal(out.includes("AfterExcludedFrame"), false);
 });
 
+test("compileMatcher supports multi-term comma/pipe plain matching while preserving literal and regex modes", () => {
+    const commaMatcher = compileMatcher("DSQT, DSQ");
+    assert.equal(commaMatcher.isRegex, false);
+    assert.equal(commaMatcher.isMultiTerm, true);
+    assert.equal(commaMatcher.test("[00:00:01] dsqt initialized"), true);
+    assert.equal(commaMatcher.test("[00:00:02] loading DSQ module"), true);
+    assert.equal(commaMatcher.test("[00:00:03] unrelated info"), false);
+
+    const pipeMatcher = compileMatcher("DSQT|DSQ");
+    assert.equal(pipeMatcher.isRegex, false);
+    assert.equal(pipeMatcher.isMultiTerm, true);
+    assert.equal(pipeMatcher.test("[00:00:01] DSQT ready"), true);
+    assert.equal(pipeMatcher.test("[00:00:02] dsq ready"), true);
+    assert.equal(pipeMatcher.test("[00:00:03] nothing here"), false);
+
+    const literalBracket = compileMatcher("[DS.TGO]");
+    assert.equal(literalBracket.isRegex, false);
+    assert.equal(literalBracket.isMultiTerm, false);
+    assert.equal(literalBracket.test("[00:00:01] [DS.TGO] spawned"), true);
+    assert.equal(literalBracket.test("[00:00:01] DSxTGO spawned"), false);
+
+    const regexPipe = compileMatcher("/DSQT|DSQ/i");
+    assert.equal(regexPipe.isRegex, true);
+    assert.equal(regexPipe.isMultiTerm, false);
+    assert.equal(regexPipe.test("[00:00:01] dsqt match"), true);
+    assert.equal(regexPipe.test("[00:00:02] other"), false);
+
+    const sparseTerms = compileMatcher("DSQT, , DSQ | ");
+    assert.equal(sparseTerms.isMultiTerm, true);
+    assert.equal(sparseTerms.test("contains dsq"), true);
+    assert.equal(sparseTerms.test("contains other"), false);
+
+    const onlySeparators = compileMatcher(" , | ");
+    assert.equal(onlySeparators.isMultiTerm, false);
+    assert.equal(onlySeparators.test("normal log line"), false);
+    assert.equal(onlySeparators.test("has  , |  literally"), true);
+});
+
+test("formatCompactCount formats counts compactly across units without rounding drift", () => {
+    assert.equal(formatCompactCount(0), "0");
+    assert.equal(formatCompactCount(42), "42");
+    assert.equal(formatCompactCount(999), "999");
+    assert.equal(formatCompactCount(1000), "1k");
+    assert.equal(formatCompactCount(4906), "4.9k");
+    assert.equal(formatCompactCount(12500), "12.5k");
+    assert.equal(formatCompactCount(999999), "999.9k");
+    assert.equal(formatCompactCount(1000000), "1M");
+    assert.equal(formatCompactCount(1250000), "1.2M");
+    assert.equal(formatCompactCount(-5), "0");
+    assert.equal(formatCompactCount(Number.NaN), "0");
+});
+
+test("FilterCountTracker tracks initial, incremental, multi-line, excluded, rotated, and dynamic filter counts", () => {
+    const dir = makeTempDir();
+    const logPath = path.join(dir, "Papyrus.0.log");
+    try {
+        const tracker = new FilterCountTracker({
+            filters: [
+                { key: "builtin:error", criteria: "error:" },
+                { key: "builtin:warning", criteria: "warning" },
+                { key: "custom:ds", criteria: "DSQT, DarkStar", exclude: "HarmlessNoise" }
+            ]
+        });
+
+        const missing = tracker.poll(logPath);
+        assert.equal(missing.exists, false);
+        assert.equal(tracker.logExists, false);
+        assert.equal(tracker.getCount("builtin:error"), 0);
+
+        fs.writeFileSync(
+            logPath,
+            [
+                "[00:00:01] error: DSQT failed",
+                "stack:",
+                '\t[None].DarkStar.Run() - "DarkStar.psc" Line 10',
+                "[00:00:02] error: HarmlessNoise ignore me",
+                "[00:00:03] warning: slow script",
+                "stack:",
+                '\t[None].DSQT_Helper.Tick() - "DSQT_Helper.psc" Line 4'
+            ].join("\n") + "\n",
+            "utf8"
+        );
+
+        const initial = tracker.poll(logPath);
+        assert.equal(initial.exists, true);
+        assert.equal(initial.countsChanged, true);
+        assert.equal(tracker.getCount("builtin:error"), 2);
+        assert.equal(tracker.getCount("builtin:warning"), 1);
+        assert.equal(tracker.getCount("custom:ds"), 2);
+
+        // Appending a frame containing an excluded token to an open active entry won't double-count,
+        // and appending a new matching entry increments counts accurately.
+        fs.appendFileSync(
+            logPath,
+            [
+                "[00:00:04] info: DarkStar started",
+                "[00:00:05] error: late failure"
+            ].join("\n") + "\n",
+            "utf8"
+        );
+        const appended = tracker.poll(logPath);
+        assert.equal(appended.isReset, false);
+        assert.equal(appended.countsChanged, true);
+        assert.equal(tracker.getCount("builtin:error"), 3);
+        assert.equal(tracker.getCount("builtin:warning"), 1);
+        assert.equal(tracker.getCount("custom:ds"), 3);
+
+        // Adding a new filter dynamically catches up to current offset and continues tracking cross-poll continuations
+        tracker.setFilters([
+            { key: "builtin:error", criteria: "error:" },
+            { key: "custom:ds", criteria: "DSQT, DarkStar", exclude: "HarmlessNoise" },
+            { key: "custom:late", criteria: "late failure" }
+        ]);
+        assert.equal(tracker.hasFilter("builtin:warning"), false);
+        assert.equal(tracker.getCount("custom:late"), 1);
+
+        // Rotation / truncation resets counts
+        fs.writeFileSync(logPath, "[00:00:01] error: fresh session\n", "utf8");
+        const rotated = tracker.poll(logPath);
+        assert.equal(rotated.isReset, true);
+        assert.equal(tracker.getCount("builtin:error"), 1);
+        assert.equal(tracker.getCount("custom:ds"), 0);
+        assert.equal(tracker.getCount("custom:late"), 0);
+
+        // Unlink resets counts and marks log missing
+        fs.unlinkSync(logPath);
+        const unlinked = tracker.poll(logPath);
+        assert.equal(unlinked.exists, false);
+        assert.equal(unlinked.isReset, true);
+        assert.equal(tracker.getCount("builtin:error"), 0);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test("FilterCountTracker shares reader and grouper stream cleanly with FilteredLogSession", () => {
+    const dir = makeTempDir();
+    const logPath = path.join(dir, "Papyrus.0.log");
+    try {
+        const reader = new IncrementalLogReader();
+        const grouper = new PapyrusEntryGrouper();
+        const tracker = new FilterCountTracker({
+            reader,
+            grouper,
+            filters: [{ key: "builtin:error", criteria: "error:" }]
+        });
+        const openSession = new FilteredLogSession({
+            key: "builtin:error",
+            label: "Error",
+            criteria: "error:"
+        });
+
+        fs.writeFileSync(
+            logPath,
+            "[00:00:01] error: first\nstack:\n\tframe1()\n",
+            "utf8"
+        );
+        tracker.poll(logPath, [openSession]);
+        assert.equal(tracker.getCount("builtin:error"), 1);
+        assert.equal(openSession.totalMatchedCount, 1);
+
+        fs.appendFileSync(logPath, "\tframe2()\n[00:00:02] error: second\n", "utf8");
+        tracker.poll(logPath, [openSession]);
+        assert.equal(tracker.getCount("builtin:error"), 2);
+        assert.equal(openSession.totalMatchedCount, 2);
+        assert.ok(openSession.render().includes("frame2()"));
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
 test("package.json and starfield-papyrus-log TextMate grammar are valid", () => {
     const pkg = JSON.parse(
         fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8")
     );
-    assert.equal(pkg.version, "1.3.0");
+    assert.equal(pkg.version, "1.4.0");
     assert.equal(pkg.author, "FearTheReaper");
     assert.ok(pkg.contributes.languages.some(l => l.id === "starfield-papyrus-log"));
     assert.ok(pkg.contributes.grammars.some(g => g.language === "starfield-papyrus-log"));
-    assert.ok(Array.isArray(pkg.contributes.menus["editor/title"]));
+    assert.ok(
+        pkg.contributes.viewsContainers.activitybar.some(
+            c => c.id === "starfieldLogs" && c.icon === "$(filter)"
+        )
+    );
+    assert.ok(
+        pkg.contributes.views.starfieldLogs.some(
+            v => v.id === "starfieldLogButtons.filtersView"
+        )
+    );
+    assert.equal(
+        pkg.contributes.configuration.properties["starfieldLogButtons.customFilters"].items
+            .properties.pinned.type,
+        "boolean"
+    );
+
+    const editorTitle = pkg.contributes.menus["editor/title"];
+    assert.ok(Array.isArray(editorTitle));
+    assert.ok(editorTitle.some(m => m.command === "starfieldLogButtons.pauseAutoscroll"));
+    assert.ok(editorTitle.some(m => m.command === "starfieldLogButtons.resumeAutoscroll"));
+    assert.ok(editorTitle.some(m => m.command === "starfieldLogButtons.reloadAllViews"));
+
+    const editorContext = pkg.contributes.menus["editor/context"];
+    assert.ok(Array.isArray(editorContext));
+    assert.ok(editorContext.some(m => m.command === "starfieldLogButtons.filterBySelection"));
+
+    assert.ok(Array.isArray(pkg.contributes.menus["view/title"]));
+    assert.ok(Array.isArray(pkg.contributes.menus["view/item/context"]));
 
     const grammar = JSON.parse(
         fs.readFileSync(

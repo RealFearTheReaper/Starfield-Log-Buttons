@@ -4,8 +4,8 @@ Engineering guidelines for contributors working on `Starfield-Log-Buttons`.
 
 ## Architecture
 
-- `extension.js`: VS Code host integration (`TextDocumentContentProvider`, `DocumentLinkProvider`, viewport-scoped timestamp decorations, status-bar items, editor/title toolbar actions, configuration sync, and >50 MB `vscode.open` fallback).
-- `lib/logTailer.js`: Zero-dependency Node core module containing `IncrementalLogReader`, `PapyrusEntryGrouper`, `FilteredLogSession`, filter compilation (`compileMatcher`, `compileFilterSpec`), cross-platform path helpers (`expandPath`, `resolveDefaultLogDirectory`), and `evaluateScrollPause`. Keep all pure logic here so it runs without a VS Code host in `node --test`.
+- `extension.js`: VS Code host integration (`TextDocumentContentProvider`, `DocumentLinkProvider`, `Starfield Logs` sidebar `TreeDataProvider`, `createQuickPick` filter manager, `filterBySelection`, `tabGroups` orphan cleanup, `starfieldLogButtons.isLive` context key, viewport-scoped timestamp decorations, status-bar items, editor/title toolbar actions, configuration sync, and >50 MB `vscode.open` fallback).
+- `lib/logTailer.js`: Zero-dependency Node core module containing `IncrementalLogReader`, `PapyrusEntryGrouper`, `FilteredLogSession`, `FilterCountTracker`, `formatCompactCount`, filter compilation (`compileMatcher` with multi-term `,`/`|` plain matching, `compileFilterSpec`), cross-platform path helpers (`expandPath`, `resolveDefaultLogDirectory`), and `evaluateScrollPause`. Keep all pure logic here so it runs without a VS Code host in `node --test`.
 - `syntaxes/starfield-papyrus-log.tmLanguage.json`: Linear-time TextMate grammar for Papyrus log files (`Papyrus.0.log`..`Papyrus.3.log` and `starfield-log:` virtual tabs).
 - `test/logTailer.test.js`: Cross-platform unit test suite run via `npm test`.
 - `test/verifyVsix.js`: Pure-Node ZIP Central Directory verifier checking packaged `.vsix` contents.
