@@ -5,6 +5,16 @@ All notable changes to the "Starfield Log Buttons" extension will be documented 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.4.2] - 2026-12-17
+
+### Added
+- Dynamic active rotated Papyrus log tracking (`Papyrus.0.log`–`Papyrus.3.log`), retargeting live filter tabs, persistent match counts, tooltips, and timestamp jumps whenever you focus a rotated log tab while staying locked across `starfield-log:` filtered views and `.psc` scripts.
+- Dynamic Home status-bar button labeling (`📜 Log` for `Papyrus.0.log`, `📜 Papyrus.1` / `📜 Papyrus.2` / `📜 Papyrus.3` for rotated logs) with full active-path tooltips.
+- **Starfield: Switch Active Papyrus Log** (`starfieldLogButtons.selectLogFile`) command and **Manage Filters** quick-pick action listing detected `Papyrus.*.log` files with sizes and modified times.
+
+### Changed
+- Cleared cached active-log state when changing `starfieldLogButtons.logDirectory` or deactivating so folder switches pick up the new log target cleanly.
+
 ## [v1.4.1] - 2026-12-17
 
 ### Added
